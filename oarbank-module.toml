@@ -8,7 +8,7 @@ manifest = 1
 
 [module]
 id = "dev.codonic.ci"
-version = "0.1.0"
+version = "0.2.0"
 compat = "ci1"
 publisher = "Codonic"
 license = "Apache-2.0"
@@ -17,7 +17,7 @@ stability = "experimental"
 description = "Self-hosted CI for GitHub repositories, with results as GitHub checks"
 
 [requires]
-core = ">=2.10,<3"
+core = ">=2.12,<3"
 platforms = ["darwin-arm64", "darwin-amd64", "linux-arm64", "linux-amd64"]
 module_protocol = [1]
 runner_protocol = [1]
@@ -72,6 +72,28 @@ timeout_s = 23400
 retry = { max_attempts = 3 }
 requires = { resources = { cpu = 4, mem_gb = 10 }, platforms = ["darwin-arm64"] }
 
+# Quiet jobs (`quiet = true`: tests with real deadlines) run in these: admitted only where host protection limits
+# nothing, never slowed while they run, released and requeued if protection has to act. One at a time per node.
+[[stages]]
+name = "linux_quiet"
+determinism = "none"
+secrets = ["github_app_key"]
+timeout_s = 1800
+run_to_completion = true
+exclusive = "timing"
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 4, mem_gb = 6 }, pools = { containers = 1 } }
+
+[[stages]]
+name = "macos_quiet"
+determinism = "none"
+secrets = ["github_app_key"]
+timeout_s = 1800
+run_to_completion = true
+exclusive = "timing"
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 4, mem_gb = 8 }, platforms = ["darwin-arm64", "darwin-amd64"] }
+
 [[workloads]]
 name = "watcher"
 exec = ["python", "-I", "{bundle}/node/watcher.py"]
@@ -99,7 +121,13 @@ schema = "schemas/settings.schema.json"
 
 [sandbox]
 contract = 1
-net = { mode = "egress-any" }
+# The runner and the watcher talk only to GitHub's API, through the agent's allowlist proxy. Build containers get open
+# network (they fetch toolchains and dependencies): a separate grant you approve as full trust, and can switch off per
+# node or fleet (`oarbank open-network ...`). GitHub Enterprise Server needs its host here instead (rebuild the bundle).
+[sandbox.net]
+mode = "egress-allowlist"
+allow = ["api.github.com", "github.com"]
+open = ["containers"]
 
 # The linux lane's images (rust, android, node, python, base), built from images/ by this repo's workflow and signed
 # with keys/images.pub. Jobs name them through the `images` setting (name -> digest).

@@ -33,6 +33,9 @@ from .config import LANES
 CONTROL = "c_ci"
 PRIORITY = {"pull_request": 30, "manual": 30, "push": 20, "schedule": 10}
 LANE_STAGE = {"linux": "linux", "macos": "macos", "vm": "vm"}
+# quiet jobs go to run-to-completion stages: admitted only at full speed, never slowed, released and requeued if
+# host protection has to act (core 2.12)
+QUIET_STAGE = {"linux": "linux_quiet", "macos": "macos_quiet"}
 DEFAULT_RESOURCES = {"linux": (4.0, 6.0), "macos": (4.0, 8.0), "vm": (4.0, 10.0)}
 KEEP_DAYS = 30
 MAX_HEADS_PER_TICK = 50
@@ -130,8 +133,8 @@ def resources_for(lane: str, cpu: float, mem: float, quiet: bool, settings: dict
     d_mem = float(lanes.get(lane, {}).get("mem_gb", d_mem))
     cpu, mem = cpu or d_cpu, mem or d_mem
     if quiet:
-        # Until core has run-to-completion stages: reserve the cores of a whole node, so nothing else of the fleet
-        # runs beside a job with real deadlines. The runner still requeues itself if protection slows it.
+        # Run-to-completion keeps protection off the job; reserving a whole node's cores also keeps other CI jobs from
+        # running beside it, so its timings are its own.
         cpu = max(cpu, float(settings.get("quiet_cpu", 12)))
     return {"cpu": cpu, "mem_gb": mem}
 
@@ -144,14 +147,14 @@ def plan_head(hid: str, head: dict, settings: dict) -> list[mp.Effect]:
         return [fx.store_write("heads", hid, {**head, "state": "done", "campaign": None, "summary": "config error"})]
     items = []
     for name, lane, timeout_s, quiet, cpu, mem in head["jobs"]:
-        stage = LANE_STAGE[lane]
+        stage = QUIET_STAGE.get(lane, LANE_STAGE[lane]) if quiet else LANE_STAGE[lane]
         spec = {"repo": head["repo"], "sha": head["sha"], "ref": head["ref"], "pr": head["pr"], "event": head["event"],
                 "job": name, "lane": lane, "private": head["private"], "installation": head["installation"],
                 "check_run_id": head["checks"].get(name), "head_repo": head.get("head_repo"),
                 "quiet": bool(quiet), "nonce": head.get("nonce", "")}
         items.append(fx.job(job_key_for(head, name, stage), spec, stage=stage,
                             resources=resources_for(lane, cpu, mem, bool(quiet), settings),
-                            timeout_s=int(timeout_s) + 600,      # room for checkout and teardown
+                            timeout_s=int(timeout_s) + (300 if quiet else 600),   # room for checkout and teardown
                             priority=PRIORITY[head["event"]], name=f"{head['repo']}@{head['sha'][:7]} {name}"[:120],
                             labels={"repo": head["repo"], "sha": head["sha"], "job": name, "lane": lane}))
     short = head["repo"].split("/")[-1]

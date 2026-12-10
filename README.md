@@ -47,9 +47,9 @@ Then, about ten minutes:
 
 1. **Install the module** from the [latest release](https://github.com/roeehrl/oarbank-module-ci/releases):
    ```bash
-   oarbank module install ci-0.1.0.mfb
-   oarbank module approve ci@0.1.0
-   oarbank module enable ci@0.1.0
+   oarbank module install ci-0.2.0.mfb
+   oarbank module approve ci@0.2.0
+   oarbank module enable ci@0.2.0
    ```
 2. **Create the GitHub App** (one browser click; the key is saved to a file only you can read):
    ```bash
@@ -74,11 +74,11 @@ The full walk-through, including the container runtime, image digests and checki
 
 ## Status
 
-`0.1.0`, experimental. **Works with Oarbank core 2.10 and 2.11 only.** Core 2.12 gives containers network only to modules that declare the new open-network grant, so on 2.12 this version's `linux` jobs have no network. Version 0.2.0, which targets 2.12, will be released alongside it.
+`0.2.0`, experimental. Needs Oarbank core 2.12 or later. For Oarbank core 2.10 and 2.11, use 0.1.0.
 
 | Lane | Status |
 |---|---|
-| `linux` | Works with Oarbank core 2.10+ and a container runtime on the node (Docker, Colima or Podman). |
+| `linux` | Works with a container runtime on the node (Docker, Colima or Podman) and the module's open-network grant for containers approved. |
 | `macos` | Needs Oarbank's **host sessions** feature (a job running as a dedicated account outside the module sandbox, which Xcode and the Simulator require). It is being added to the core; until a node has it, `macos` jobs cannot run and their checks say why. |
 | `vm` | Needs host sessions too (Virtualization.framework), plus [Lume](https://github.com/trycua/cua/tree/main/libs/lume) and a golden image on the node. |
 

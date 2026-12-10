@@ -227,7 +227,6 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
         script = VM_RUN
 
     stop = threading.Event()
-    preempted = {"v": False}
 
     def tail_loop():
         last = ""
@@ -237,8 +236,6 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
             if t != last:
                 rep.progress("Running", f"On `{node}` for {int(time.time() - started)} s", "```\n" + t + "\n```")
                 last = t
-            if job.quiet and _throttled():
-                preempted["v"] = True
 
     threading.Thread(target=tail_loop, daemon=True).start()
     try:
@@ -260,13 +257,8 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
         conclusion, title = "timed_out", f"Timed out after {_dur(job.timeout_s)}"
     elif r.exit_code == 0:
         conclusion, title = "success", f"Passed in {_dur(seconds)}"
-    elif r.exit_code == 75 and preempted["v"]:
-        conclusion, title = None, ""
     else:
         conclusion, title = "failure", f"Failed (exit {r.exit_code}) after {_dur(seconds)}"
-    if job.quiet and preempted["v"] and conclusion != "success":
-        rep.requeue("host protection slowed a job with real deadlines")
-        return fail(workdir, "ci/preempted", "slowed by host protection; runs again at full speed", "transient", True)
     roots = [str(workdir / "src"), "/w/src", "/Users/admin/src"]
     ann = logs.annotations(text, roots)
     summary = (f"**{title}** on `{node}` ({lane} lane, {platform.machine()}).\n\n"
@@ -276,11 +268,6 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
     result(out, {"conclusion": conclusion, "seconds": round(seconds, 1), "node": node, "exit_code": r.exit_code,
                  "annotations": len(ann)})
     return EXIT_OK
-
-
-def _throttled() -> bool:
-    doc = _json_env("OARBANK_CONTROL_FILE") or _read(Path("control.json"))
-    return bool(doc.get("pause") or doc.get("threads"))
 
 
 def _read(path: Path) -> dict:

@@ -115,9 +115,10 @@ tests, VM tooling), which is why they belong in the core rather than in a helper
   and Oarbank's protection (lower priority, pause or stop while someone uses the machine) applies to CI like to any
   other fleet work.
 - **One campaign per commit.** Cancelling a superseded commit is one `campaigns.cancel`.
-- **Quiet jobs** (`quiet = true`) are for tests with real-time deadlines. They reserve `quiet_cpu` cores, so they run
-  alone on their node. If protection throttles one mid-run, the runner stops it and asks for a requeue rather than
-  report a deadline miss that was not the code's fault.
+- **Quiet jobs** (`quiet = true`) are for tests with real-time deadlines. They run in Oarbank's run-to-completion
+  stages (`linux_quiet`, `macos_quiet`): admitted only where host protection limits nothing, never slowed while they
+  run, and released and requeued (uncharged) if protection has to act, rather than report a deadline miss that was not
+  the code's fault. One runs at a time per node (`exclusive = "timing"`), and each reserves `quiet_cpu` cores.
 - **Schedules** fire once per matching minute (UTC), on the newest commit of the repository's first configured
   branch; missed slots are not caught up.
 

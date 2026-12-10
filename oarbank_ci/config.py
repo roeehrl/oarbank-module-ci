@@ -30,6 +30,7 @@ DURATION = re.compile(r"^(\d+)(s|m|h)?$")
 MAX_JOBS = 64
 DEFAULT_TIMEOUT_S = 3600
 MAX_TIMEOUT_S = 6 * 3600
+QUIET_MAX_TIMEOUT_S = 25 * 60       # run-to-completion stages allow 30 min, checkout included
 
 
 class ConfigError(ValueError):
@@ -195,6 +196,10 @@ def parse(text: str) -> Config:
         for key, val in (("quiet", quiet), ("submodules", submodules)):
             if not isinstance(val, bool):
                 problems.append(f"{p}{key}: true or false")
+        if quiet is True and lane == "vm":
+            problems.append(f"{p}quiet: only for lanes \"linux\" and \"macos\"")
+        if quiet is True and timeout > QUIET_MAX_TIMEOUT_S:
+            problems.append(f"{p}timeout: a quiet job runs at most {QUIET_MAX_TIMEOUT_S // 60} minutes")
         strs = {}
         for key in ("image", "xcode", "simulator"):
             val = j.get(key)

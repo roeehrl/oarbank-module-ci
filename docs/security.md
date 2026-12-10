@@ -34,8 +34,10 @@ fleet run the trusted pushes.
 - **A fresh workspace.** Every job starts from a fresh checkout. Containers are created per job and removed after it.
   `macos` jobs get a fresh home and workspace, deleted after the job, and every process of the CI account is ended.
   `vm` jobs get a VM cloned for them and deleted after them.
-- **The network.** Jobs can reach the internet (they fetch dependencies). The module declares `egress-any`, which
-  you approve when you enable it, and Oarbank shows it on the module's page.
+- **The network.** The runner and the watcher, which hold the App's key, reach only `api.github.com` and
+  `github.com`, through the Oarbank agent's allowlist proxy. Build containers get open network (they fetch
+  dependencies): a separate full-trust grant you approve when you enable the module, and can switch off per node or
+  for the whole fleet at any time (`oarbank open-network …`), which stops running containers.
 - **Caches** persist per node and per cache name (cargo registry, npm, gradle, uv). A job can write to them, so a
   malicious job could poison a cache other jobs then read. Caches hold downloaded packages, which the package
   managers verify against your lockfiles; still, this is why untrusted pull requests wait for approval, and why public

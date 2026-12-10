@@ -208,3 +208,25 @@ exit 0
     assert "lume delete oarci-live" not in log and "lume delete golden" not in log
     assert "lume clone golden oarci-j1" in log and "ssh admin@192.0.2.10" in log
     assert log.rstrip().splitlines()[-1] == "lume delete oarci-j1 --force"
+
+
+def test_quiet_jobs_go_to_run_to_completion_stages():
+    from oarbank_ci import planner
+    head = {"repo": "o/a", "sha": "a" * 40, "ref": "main", "pr": None, "event": "push", "private": True,
+            "installation": 1, "checks": {}, "nonce": "", "head_repo": "o/a",
+            "jobs": [["t", "linux", 600, 1, 0, 0], ["m", "macos", 600, 1, 0, 0], ["n", "linux", 600, 0, 0, 0]]}
+    effects = planner.plan_head("h" * 32, head, {})
+    jobs = {j["spec"]["job"]: j for e in effects if e.kind == "jobs.enqueue" for j in e.args["jobs"]}
+    assert jobs["t"]["stage"] == "linux_quiet" and jobs["m"]["stage"] == "macos_quiet" and jobs["n"]["stage"] == "linux"
+    assert jobs["t"]["timeout_s"] <= 1800 and jobs["t"]["resources"]["cpu"] == 12
+
+
+def test_quiet_config_limits():
+    import pytest
+    from oarbank_ci import config
+    base = 'version = 1\n[[job]]\nname = "q"\nrun = "x"\nquiet = true\n'
+    config.parse(base + 'lane = "linux"\ntimeout = "20m"\n')
+    with pytest.raises(config.ConfigError, match="quiet job runs at most 25"):
+        config.parse(base + 'lane = "linux"\ntimeout = "40m"\n')
+    with pytest.raises(config.ConfigError, match="quiet: only for lanes"):
+        config.parse(base + 'lane = "vm"\ntimeout = "5m"\n')

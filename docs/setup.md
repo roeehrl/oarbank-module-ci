@@ -4,7 +4,7 @@ From nothing to a green check on GitHub. Plan on about ten minutes once Oarbank 
 
 ## What you need
 
-- **An Oarbank fleet**: a coordinator and at least one node, core 2.10 or later.
+- **An Oarbank fleet**: a coordinator and at least one node, core 2.12 or later.
   [Install Oarbank](https://docs.codonic.dev/oarbank/get-started) if you have not.
 - **For the `linux` lane**: a container runtime on the nodes that should run Linux jobs (Docker, Colima on macOS, or
   Podman), switched on for Oarbank (`oarbank settings set containers on_demand --node <node>`). Apple Silicon Macs
@@ -21,10 +21,18 @@ Download `ci-<version>.mfb` from the [releases](https://github.com/roeehrl/oarba
 the `oarbank` CLI reaches your coordinator:
 
 ```bash
-oarbank module install ci-0.1.0.mfb       # verifies the bundle; enables nothing
-oarbank module approve ci@0.1.0           # previews and approves its grants: network, the signed image set
-oarbank module enable ci@0.1.0
+oarbank module install ci-0.2.0.mfb       # verifies the bundle; enables nothing
+oarbank module approve ci@0.2.0           # previews and approves its grants (below)
+oarbank module enable ci@0.2.0
 ```
+
+The grants you approve:
+
+| Grant | What it allows |
+|---|---|
+| Network allowlist: `api.github.com`, `github.com` | The watcher and the runner talk to GitHub, and nothing else, through the agent's proxy. |
+| **Open network for containers** (full trust) | Build containers reach any address: jobs download toolchains and dependencies. You can switch it off per node or for the fleet at any time (`oarbank open-network …`); `linux` jobs then wait for another node. |
+| Container image set `ci` | Images under `ghcr.io/roeehrl/oarbank-ci/` signed by the module's key. |
 
 If release signing is on (the default), sign the releases `oarbank release list` shows as waiting
 (`oarbank release sign <release> --promote`). The module's console page then shows **Getting this module running**,
@@ -131,6 +139,7 @@ CI page), else to GitHub's check page.
 | One failing `config` check | The file has an error; the check lists each problem with its path. |
 | Check stays queued | No node can take the job: `oarbank explain` on the job, or the module's **Nodes** tab (container runtime off, platform, not enough free cores or memory). |
 | "Queued again: … no container runtime" | The node that took it has no container runtime for Oarbank; Oarbank moves it to another node. |
+| "Queued again: … open-network grant" or "… turned open networking off" | Approve the module's open-network grant, or resume open networking on that node. |
 | `approval` check, neutral | A pull request in a public repository waiting for a maintainer: comment `/ci approve`. See [security.md](security.md). |
 
 Re-run a job: comment `/ci rerun` on the pull request (users with write access), or use **Run again** on the module

@@ -53,7 +53,7 @@ never guesses what you meant.
 | `image` | string | the profiles' | `linux` only: an image name from the `images` setting (`base`, `rust`, `android`, `node`, `python`, or yours). |
 | `xcode` | string | any | `macos`/`vm`: the Xcode the job needs: `"16.2"` (that version, any patch), `">=16, <17"`. A node with another Xcode fails the job with a message that says which it has. |
 | `simulator` | string | none | `macos`: a device type (`"iPhone 16"`, `"iPad Pro 13-inch (M4)"`). The job gets a fresh simulator of that type, booted, in `$OARBANK_CI_SIMULATOR_ID`; it is deleted afterwards. |
-| `quiet` | boolean | `false` | For tests with real-time deadlines: the job reserves `quiet_cpu` cores so it runs alone on its node, and if Oarbank throttles it (someone started working on the machine) it is stopped and run again elsewhere instead of failing on a missed deadline. |
+| `quiet` | boolean | `false` | For tests with real-time deadlines (`linux` and `macos`, at most 25 minutes). The job runs to completion at full speed or not at all: Oarbank starts it only where host protection limits nothing, never slows it while it runs, and if protection has to act (someone started working on the machine) stops it and runs it again elsewhere instead of letting it fail on a missed deadline. It also reserves `quiet_cpu` cores and runs one at a time per node, so other CI jobs don't share its machine. |
 | `cpu` | number | lane default | Cores the job reserves (0.5–64). |
 | `mem_gb` | number | lane default | Memory the job reserves, in GB (0.25–256). |
 | `submodules` | boolean | `true` | Accepted for forward compatibility; submodules are currently always checked out. |

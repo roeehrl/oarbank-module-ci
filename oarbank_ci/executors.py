@@ -21,6 +21,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+NETWORK_REFUSALS = {
+    "network_not_granted": "the module's open-network grant for containers is not approved (oarbank module approve)",
+    "network_disabled": "the owner turned open networking off on this node (oarbank open-network resume)",
+}
+
+
 class InfraError(RuntimeError):
     """The node couldn't run the step (not the job's fault): the runner exits 75 so Oarbank retries elsewhere."""
 
@@ -159,7 +165,7 @@ class ContainerExecutor:
         except self.broker.BrokerError as e:
             if e.code in ("timeout", "timed_out"):
                 return StepResult(None, time.time() - start)
-            raise InfraError(f"ci/broker_{e.code}", e.detail) from None
+            raise InfraError(f"ci/broker_{e.code}", NETWORK_REFUSALS.get(e.code, e.detail)) from None
         if r.extra.get("timed_out"):
             return StepResult(None, time.time() - start)
         return StepResult(r.exit_code, time.time() - start)

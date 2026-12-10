@@ -34,6 +34,12 @@ lane = "vm"
 schedule = "23 7 * * mon"
 on = ["schedule", "manual"]
 run = "ci/drift.sh"
+
+[[job]]
+name = "latency"
+lane = "linux"
+run = "cargo run --release --example probe"
+timeout = "10m"
 quiet = true
 '''
 
@@ -67,7 +73,7 @@ def digest() -> str:
 
 
 # The golden answer. tests/test_selftest.py checks that this, goldens/selftest.json and digest() agree.
-EXPECTED = "71c3e214ac51b5a5355d95595b4d022bc31f50ebb66c4fd2d7140325da0b0d55"
+EXPECTED = "0665f762ee7b31c33e4ffaa7b6ab06b66e7ec3dbbfba21ea5b23266789de69e4"
 
 
 def expected_digest() -> str:
