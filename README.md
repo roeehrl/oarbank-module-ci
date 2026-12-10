@@ -74,7 +74,7 @@ The full walk-through, including the container runtime, image digests and checki
 
 ## Status
 
-`0.1.0`, experimental.
+`0.1.0`, experimental. **Works with Oarbank core 2.10 and 2.11 only.** Core 2.12 gives containers network only to modules that declare the new open-network grant, so on 2.12 this version's `linux` jobs have no network. Version 0.2.0, which targets 2.12, will be released alongside it.
 
 | Lane | Status |
 |---|---|
