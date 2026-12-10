@@ -1,0 +1,21 @@
+# The module's own checks: unit and flow tests, the manifest, the SDK conformance kit and a bundle build.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix: { os: [ubuntu-24.04, macos-15] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --all-extras
+      - run: uv run pytest -q
+      - run: uv run oarbank-sdk check oarbank-module.toml
+      - run: uv run oarbank-sdk conform --no-runner .
+      - run: uv run oarbank-sdk bundle build . -o dist/ci.mfb && uv run oarbank-sdk bundle verify dist/ci.mfb

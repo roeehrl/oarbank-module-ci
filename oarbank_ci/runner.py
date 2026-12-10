@@ -1,0 +1,352 @@
+"""The node side (runner protocol 1): stages `linux`, `macos` and `vm` run one CI job; `selftest` certifies the node.
+
+One CI job:
+1. Mint two short-lived GitHub tokens: checks write on this repository, and contents read for the checkout.
+2. Mark the check run in progress (or create it, for runs started from the console).
+3. Check the commit out through the lane's executor, with the read token only.
+4. Run the profiles' setup and the job's command through the executor, with no token at all.
+5. While it runs, put the log's tail on the check run every 30 s; at the end, the conclusion, a summary,
+   annotations and the full log's location.
+
+A build that fails is a CI result like any other: the runner writes `result.json` with conclusion "failure" and exits 0.
+Only a node problem (no container runtime, checkout impossible, the broker refusing) is an Oarbank failure: exit 75
+(transient), so Oarbank runs the job on another node.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import VERSION, config, github, logs, profiles, selftest
+from .executors import (SIMULATOR_SETUP, VM_RUN, XCODE_CHECK, ContainerExecutor, HostSessionExecutor, InfraError,
+                        LocalExecutor, job_script)
+
+EXIT_OK, EXIT_JOB, EXIT_HOST, EXIT_TRANSIENT = 0, 2, 3, 75
+TAIL_EVERY_S = 30
+
+
+def atomic_write(path: Path, obj):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def fail(workdir: Path, reason: str, detail: str, fault: str, retryable: bool) -> int:
+    atomic_write(workdir / "failure.json", {"reason": reason, "detail": detail[:2000], "fault": fault,
+                                            "retryable": retryable})
+    return {"job": EXIT_JOB, "host": EXIT_HOST}.get(fault, EXIT_TRANSIENT)
+
+
+def result(out: Path, payload: dict):
+    atomic_write(out, {"envelope": 1, "schema": "ci/result@1", "module_version": VERSION, "protocol": 1,
+                       "effective": {}, "payload": payload})
+
+
+def _json_env(name: str) -> dict:
+    p = os.environ.get(name)
+    if not p:
+        return {}
+    try:
+        return dict(json.loads(Path(p).read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return {}
+
+
+def _tool_path(tool_id: str) -> str | None:
+    doc = _json_env("OARBANK_TOOLS_FILE")
+    entry = doc.get(tool_id) or (doc.get("tools") or {}).get(tool_id)
+    if isinstance(entry, list):
+        entry = entry[0] if entry else None
+    if isinstance(entry, dict):
+        return entry.get("path")
+    return entry if isinstance(entry, str) else None
+
+
+class Reporter:
+    """The job's check run on GitHub: in progress, a live log tail, the final conclusion."""
+
+    def __init__(self, http: github.Http, repo: str, sha: str, name: str, check_run_id: int | None,
+                 redact: logs.Redactor, details_url: str = ""):
+        self.http, self.repo, self.sha, self.name = http, repo, sha, name
+        self.id, self.redact, self.details_url = check_run_id, redact, details_url
+        self.lock = threading.Lock()
+
+    def start(self, title: str, summary: str):
+        fields = {"status": "in_progress", "started_at": _iso(), "output": {"title": title, "summary": summary}}
+        if self.details_url:
+            fields["details_url"] = self.details_url
+        if self.id:
+            github.update_check_run(self.http, self.repo, self.id, **fields)
+        else:
+            run = github.create_check_run(self.http, self.repo, name=self.name, head_sha=self.sha,
+                                          external_id=f"{self.sha[:12]}:{self.name}", **fields)
+            self.id = int(run["id"])
+
+    def progress(self, title: str, summary: str, text: str):
+        try:
+            with self.lock:
+                github.update_check_run(self.http, self.repo, self.id, output={
+                    "title": title, "summary": self.redact(summary), "text": self.redact(text)[:logs.SUMMARY_MAX]})
+        except github.GitHubError:
+            pass                                  # a missed tail update is harmless
+
+    def finish(self, conclusion: str, title: str, summary: str, text: str, annotations: list[dict]):
+        output = {"title": title[:255], "summary": self.redact(summary)[:logs.SUMMARY_MAX],
+                  "text": self.redact(text)[:logs.SUMMARY_MAX]}
+        first, rest = annotations[:logs.ANNOTATIONS_MAX], annotations[logs.ANNOTATIONS_MAX:]
+        if first:
+            output["annotations"] = first
+        with self.lock:
+            github.update_check_run(self.http, self.repo, self.id, status="completed", conclusion=conclusion,
+                                    completed_at=_iso(), output=output)
+            while rest:
+                chunk, rest = rest[:logs.ANNOTATIONS_MAX], rest[logs.ANNOTATIONS_MAX:]
+                github.update_check_run(self.http, self.repo, self.id, output={**output, "annotations": chunk})
+
+    def requeue(self, why: str):
+        try:
+            github.update_check_run(self.http, self.repo, self.id, status="queued",
+                                    output={"title": "Queued again", "summary": f"The node could not run it: {why}. "
+                                            "Oarbank runs it on another node."})
+        except github.GitHubError:
+            pass
+
+
+def _iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _executor(lane: str, workdir: Path, image_ref: str | None, caches: list, cpus, mem_gb):
+    if os.environ.get("OARBANK_CI_LOCAL") == "1":
+        return LocalExecutor(workdir, workdir / "cache")
+    data = Path(os.environ.get("OARBANK_MODULE_DATA") or workdir / "data")
+    if lane == "linux":
+        if not image_ref:
+            raise InfraError("ci/no_image", "the job names no image (pick a profile or set image)")
+        return ContainerExecutor(image_ref, caches, cpus, mem_gb)
+    return HostSessionExecutor(workdir, data)
+
+
+def run_job(spec: dict, workdir: Path, out: Path) -> int:
+    p = spec.get("payload") or {}
+    repo, sha, job_name, lane = p.get("repo"), p.get("sha"), p.get("job"), p.get("lane")
+    if not (repo and sha and job_name and lane):
+        return fail(workdir, "ci/bad_spec", "the spec lacks repo, sha, job or lane", "job", False)
+    secrets = _json_env("OARBANK_SECRETS_FILE")
+    settings = _json_env("OARBANK_SETTINGS_FILE")
+    key, app_id = secrets.get("github_app_key"), settings.get("github_app_id")
+    if not key or not app_id:
+        return fail(workdir, "ci/not_configured", "github_app_key or github_app_id is not set", "host", True)
+    app = github.App(app_id, key, settings.get("github_api") or github.API)
+    iid = int(p.get("installation") or 0) or app.installation_for(*repo.split("/", 1))
+    owner, name = repo.split("/", 1)
+    checks_token = app.token(iid, repositories=[name], permissions={"checks": "write", "metadata": "read"})
+    read_token = app.token(iid, permissions={"contents": "read", "metadata": "read"})
+    redact = logs.Redactor([checks_token, read_token, key])
+    http = github.Http(checks_token, settings.get("github_api") or github.API)
+    node = socket.gethostname().split(".")[0]
+    rep = Reporter(http, repo, sha, job_name, p.get("check_run_id"), redact, settings.get("console_url") or "")
+    rep.start("Running", f"On `{node}` ({lane} lane). Checking out {sha[:7]}…")
+
+    (workdir / "logs").mkdir(exist_ok=True)
+    (workdir / "src").mkdir(exist_ok=True)
+    log = workdir / "logs" / "job.log"
+    log.touch()
+    started = time.time()
+
+    # The job's own definition comes from the commit itself, after checkout (the spec only names it).
+    try:
+        prof_custom = settings.get("profiles") or {}
+        images = settings.get("images") or {}
+        image_ref = None
+        if lane == "linux":
+            # the image must be known before checkout; read the config through the API
+            text = github.read_file(github.Http(read_token, http.api), repo, config.PATH, sha) or ""
+            cfg = config.parse(text)
+            job = next(j for j in cfg.jobs if j.name == job_name)
+            prof = profiles.resolve(list(cfg.profiles) + list(job.profiles), prof_custom)
+            image_name = job.image or prof["image"] or "base"
+            image_ref = images.get(image_name)
+            if not image_ref:
+                raise ValueError(f"image {image_name!r} is not in the module's images setting")
+        ex = _executor(lane, workdir, image_ref, [], None, None)
+        co = ex.checkout({"OARBANK_CI_REPO": repo, "OARBANK_CI_SHA": sha, "OARBANK_CI_GIT_TOKEN": read_token,
+                          "OARBANK_CI_SUBMODULES": "1",
+                          "OARBANK_CI_GIT_BASE": settings.get("github_git") or "https://github.com"}, log, 900)
+        if co.exit_code != 0:
+            raise InfraError("ci/checkout_failed", logs.tail(redact(log.read_text(errors="replace")), 20))
+        cfg_path = workdir / "src" / config.PATH
+        if cfg_path.exists():
+            cfg = config.parse(cfg_path.read_text(encoding="utf-8"))
+        elif lane != "linux":
+            raise ValueError(f"the checkout has no {config.PATH}")
+        job = next(j for j in cfg.jobs if j.name == job_name)
+        prof = profiles.resolve(list(cfg.profiles) + list(job.profiles), prof_custom)
+        if lane == "linux" and prof["caches"]:
+            ex.caches = prof["caches"]
+    except InfraError as e:
+        rep.requeue(e.detail[:200])
+        return fail(workdir, e.code, e.detail, "transient", True)
+    except (config.ConfigError, ValueError, StopIteration) as e:
+        rep.finish("failure", "Configuration problem", f"`{job_name}`: {e}", "", [])
+        result(out, {"conclusion": "failure", "seconds": time.time() - started, "node": node, "exit_code": None})
+        return EXIT_OK
+
+    env = {**dict(cfg.env), **prof["env"], **dict(job.env), "OARBANK_CI_REPO": repo, "OARBANK_CI_SHA": sha,
+           "OARBANK_CI_REF": p.get("ref") or "", "OARBANK_CI_EVENT": p.get("event") or "",
+           "OARBANK_CI_PR": str(p.get("pr") or ""), "OARBANK_CI_JOB": job_name,
+           "OARBANK_CI_JOB_ID": os.environ.get("OARBANK_ATTEMPT_ID", str(int(started)))[-12:]}
+    setup = list(prof["setup"] if lane == "linux" else prof["host_setup"])
+    if lane == "macos":
+        dev = _tool_path("xcode")
+        if dev:
+            env["DEVELOPER_DIR"] = str(Path(dev).parent.parent) if dev.endswith("xcodebuild") else dev
+        if job.simulator:
+            env["OARBANK_CI_SIMULATOR_TYPE"] = job.simulator
+            setup.insert(0, SIMULATOR_SETUP)
+        if job.xcode:
+            env["OARBANK_CI_XCODE"] = job.xcode
+            setup.insert(0, XCODE_CHECK)
+    script = job_script(setup, job.run)
+    if lane == "vm":
+        script_path = workdir / "job.sh"
+        script_path.write_text(script, encoding="utf-8")
+        key_path = workdir / ".vm_key"
+        key_path.write_text(secrets.get("vm_ssh_key") or "", encoding="utf-8")
+        key_path.chmod(0o600)
+        env.update({"OARBANK_CI_VM_IMAGE": settings.get("vm_image") or "oarbank-ci-macos",
+                    "OARBANK_CI_VM_USER": settings.get("vm_user") or "admin",
+                    "OARBANK_CI_VM_KEY": str(key_path), "OARBANK_CI_VM_SCRIPT": str(script_path)})
+        script = VM_RUN
+
+    stop = threading.Event()
+    preempted = {"v": False}
+
+    def tail_loop():
+        last = ""
+        while not stop.wait(TAIL_EVERY_S):
+            text = log.read_text(errors="replace") if log.exists() else ""
+            t = logs.tail(text)
+            if t != last:
+                rep.progress("Running", f"On `{node}` for {int(time.time() - started)} s", "```\n" + t + "\n```")
+                last = t
+            if job.quiet and _throttled():
+                preempted["v"] = True
+
+    threading.Thread(target=tail_loop, daemon=True).start()
+    try:
+        r = ex.run(script, env, log, job.timeout_s)
+    except InfraError as e:
+        stop.set()
+        rep.requeue(e.detail[:200])
+        return fail(workdir, e.code, e.detail, "transient", True)
+    finally:
+        stop.set()
+        ex.cleanup()
+        for f in (workdir / ".vm_key",):
+            if f.exists():
+                f.unlink()
+
+    text = redact(log.read_text(errors="replace"))
+    seconds = time.time() - started
+    if r.exit_code is None:
+        conclusion, title = "timed_out", f"Timed out after {_dur(job.timeout_s)}"
+    elif r.exit_code == 0:
+        conclusion, title = "success", f"Passed in {_dur(seconds)}"
+    elif r.exit_code == 75 and preempted["v"]:
+        conclusion, title = None, ""
+    else:
+        conclusion, title = "failure", f"Failed (exit {r.exit_code}) after {_dur(seconds)}"
+    if job.quiet and preempted["v"] and conclusion != "success":
+        rep.requeue("host protection slowed a job with real deadlines")
+        return fail(workdir, "ci/preempted", "slowed by host protection; runs again at full speed", "transient", True)
+    roots = [str(workdir / "src"), "/w/src", "/Users/admin/src"]
+    ann = logs.annotations(text, roots)
+    summary = (f"**{title}** on `{node}` ({lane} lane, {platform.machine()}).\n\n"
+               f"Last lines of the log:\n\n```\n{logs.tail(text, 60, 20000)}\n```")
+    rep.finish(conclusion, title, summary, "```\n" + logs.tail(text, 400) + "\n```", ann)
+    atomic_write(workdir / "log-index.json", {"lines": text.count("\n"), "bytes": len(text)})
+    result(out, {"conclusion": conclusion, "seconds": round(seconds, 1), "node": node, "exit_code": r.exit_code,
+                 "annotations": len(ann)})
+    return EXIT_OK
+
+
+def _throttled() -> bool:
+    doc = _json_env("OARBANK_CONTROL_FILE") or _read(Path("control.json"))
+    return bool(doc.get("pause") or doc.get("threads"))
+
+
+def _read(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _dur(s: float) -> str:
+    s = int(s)
+    return f"{s // 60}m {s % 60}s" if s >= 60 else f"{s}s"
+
+
+def run(spec_path: Path, workdir: Path, out: Path) -> int:
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    if spec.get("stage") == "selftest" or (spec.get("payload") or {}).get("selftest"):
+        result(out, {"selftest": True, "digest": selftest.digest()})
+        return EXIT_OK
+    try:
+        return run_job(spec, workdir, out)
+    except github.GitHubError as e:
+        return fail(workdir, "ci/github", str(e), "transient", True)
+
+
+def doctor() -> int:
+    checks = [{"name": "python", "ok": sys.version_info >= (3, 11), "detail": sys.version.split()[0]}]
+    try:
+        ok = selftest.digest() == selftest.EXPECTED
+        checks.append({"name": "selftest", "ok": ok, "detail": "matches" if ok else "differs from the golden"})
+    except Exception as e:                                   # noqa: BLE001
+        checks.append({"name": "selftest", "ok": False, "detail": str(e)[:200]})
+    capabilities = []
+    try:
+        from oarbank_sdk import broker
+        if broker.available():
+            st = broker.status(timeout_s=10)
+            capabilities.append("ci.containers")
+            if (st.get("host_session") or {}).get("available"):
+                capabilities.append("ci.host_session")
+    except Exception as e:                                   # noqa: BLE001 (the doctor reports, never crashes)
+        checks.append({"name": "broker", "ok": True, "detail": f"not available: {e}"[:200]})
+    data = Path(os.environ.get("OARBANK_MODULE_DATA") or ".")
+    try:
+        st = os.statvfs(data)
+        free_gb = st.f_bavail * st.f_frsize / 1e9
+        checks.append({"name": "disk", "ok": free_gb >= 30, "detail": f"{free_gb:.0f} GB free (needs 30)"})
+    except OSError:
+        pass
+    healthy = all(c["ok"] for c in checks)
+    print(json.dumps({"runner_protocol": {"supported": [1]}, "health": "healthy" if healthy else "unhealthy",
+                      "capabilities": capabilities, "attrs": {"module_version": VERSION}, "checks": checks}))
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="oarbank-ci-runner")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--spec", required=True)
+    r.add_argument("--workdir", required=True)
+    r.add_argument("--out", required=True)
+    r.add_argument("--events")
+    d = sub.add_parser("doctor")
+    d.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    if a.cmd == "doctor":
+        return doctor()
+    return run(Path(a.spec), Path(a.workdir), Path(a.out))

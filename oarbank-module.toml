@@ -1,0 +1,184 @@
+# oarbank-ci: self-hosted CI for GitHub repositories, run on the machines you own.
+#
+# A GitHub App reports every job as a check run. The `watcher` workload polls GitHub; the coordinator side plans one
+# campaign per commit; runners check the commit out and run the repo's jobs in a fresh container (lane linux), as a
+# dedicated local account on a Mac (lane macos, needs Oarbank core host sessions) or in a throwaway macOS VM (lane vm).
+# Jobs are defined in each repo's .oarbank/ci.toml. See README.md and docs/.
+manifest = 1
+
+[module]
+id = "dev.codonic.ci"
+version = "0.1.0"
+compat = "ci1"
+publisher = "Codonic"
+license = "Apache-2.0"
+codeowners = ["roeehrl"]
+stability = "experimental"
+description = "Self-hosted CI for GitHub repositories, with results as GitHub checks"
+
+[requires]
+core = ">=2.10,<3"
+platforms = ["darwin-arm64", "darwin-amd64", "linux-arm64", "linux-amd64"]
+module_protocol = [1]
+runner_protocol = [1]
+workload_protocol = [1]
+ui_contract = ">=1.2,<2"
+
+[coordinator]
+exec = ["python", "-I", "{bundle}/bin/coordinator.py"]
+runtime = { kind = "python" }
+capabilities = ["result.merge", "campaign.tick", "workload.report", "op.plan", "op.apply"]
+permissions = ["store:read:self", "settings:read:self"]
+campaign_effects = ["jobs.enqueue", "jobs.cancel", "campaigns.create", "campaigns.update", "campaigns.cancel",
+                    "store.write", "store.delete"]
+workload_effects = ["store.write"]
+timeouts_s = { default = 10.0 }
+
+[runner]
+exec = ["python", "-I", "{bundle}/node/runner.py"]
+runtime = { kind = "python" }
+capabilities = ["cancellable"]
+stop_grace_s = 30
+
+# The comparing stage every module has: a deterministic self-test that certifies a node.
+[[stages]]
+name = "selftest"
+default = true
+determinism = "exact"
+timeout_s = 120
+requires.resources = { cpu = 1, mem_gb = 0.2 }
+
+[[stages]]
+name = "linux"
+determinism = "none"
+secrets = ["github_app_key"]
+timeout_s = 23400
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 4, mem_gb = 6 }, pools = { containers = 1 } }
+
+[[stages]]
+name = "macos"
+determinism = "none"
+secrets = ["github_app_key"]
+timeout_s = 23400
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 4, mem_gb = 8 }, platforms = ["darwin-arm64", "darwin-amd64"] }
+
+[[stages]]
+name = "vm"
+determinism = "none"
+secrets = ["github_app_key", "vm_ssh_key"]
+timeout_s = 23400
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 4, mem_gb = 10 }, platforms = ["darwin-arm64"] }
+
+[[workloads]]
+name = "watcher"
+exec = ["python", "-I", "{bundle}/node/watcher.py"]
+seat = "fleet"
+identity = "none"
+secrets = ["github_app_key"]
+resources = { cpu_cores = 0.5, mem_gb = 0.3 }
+control = ["cooperative_pause"]
+pause_tolerance_s = 600
+stop_timeout_s = 15
+restart = { backoff_initial_s = 10, backoff_max_s = 600, max_failures = 20, jitter = "full" }
+health = { period_s = 60, timeout_s = 10, failures = 5 }
+reports = true
+
+[[secrets]]
+name = "github_app_key"
+description = "Private key (PEM) of your GitHub App; oarbank-ci-setup creates the App and prints how to set it"
+
+[[secrets]]
+name = "vm_ssh_key"
+description = "SSH private key that logs in to the golden VM image (lane vm only)"
+
+[settings]
+schema = "schemas/settings.schema.json"
+
+[sandbox]
+contract = 1
+net = { mode = "egress-any" }
+
+# The linux lane's images (rust, android, node, python, base), built from images/ by this repo's workflow and signed
+# with keys/images.pub. Jobs name them through the `images` setting (name -> digest).
+[[sandbox.container_sets]]
+name = "ci"
+registry = "ghcr.io"
+repository = "roeehrl/oarbank-ci/"
+platform = "linux/arm64"
+key = "keys/images.pub"
+
+[results]
+schema = "schemas/result.schema.json"
+schema_version = 1
+determinism = "exact"           # the selftest stage; every CI stage says "none"
+digest = { version = 1, over = ["digest"] }
+value = { field = "passed", direction = "maximize" }
+fields = [
+  { name = "passed", type = "number", ui = { column = "Passed", format = ".0f" } },
+  { name = "conclusion", type = "string", ui = { column = "Conclusion" } },
+  { name = "seconds", type = "number", unit = "s", ui = { column = "Time", format = ".0f", unit = "s" } },
+  { name = "node", type = "string", ui = { column = "Node" } },
+]
+
+[goldens]
+fixtures = "goldens/*.json"
+
+[ui]
+icon = "cube"
+digest_line = "{conclusion}"
+pages = [{ id = "overview", title = "CI", slot = "module.overview", file = "ui/pages/overview.json" }]
+
+[[operations]]
+verb = "start"
+title = "Start CI"
+tier = "T1"
+target = "none"
+params_schema = "schemas/empty.json"
+effects = ["campaigns.create", "store.write"]
+
+[[operations]]
+verb = "stop"
+title = "Pause CI"
+tier = "T1"
+target = "none"
+params_schema = "schemas/empty.json"
+effects = ["campaigns.update"]
+
+[[operations]]
+verb = "resume"
+title = "Resume CI"
+tier = "T1"
+target = "none"
+params_schema = "schemas/empty.json"
+effects = ["campaigns.update"]
+
+[[operations]]
+verb = "rerun"
+title = "Run again"
+tier = "T1"
+target = "none"
+params_schema = "schemas/head.json"
+effects = ["store.write"]
+
+[[operations]]
+verb = "approve"
+title = "Approve for this fleet"
+tier = "T1"
+target = "none"
+params_schema = "schemas/head.json"
+effects = ["store.write"]
+
+[[operations]]
+verb = "cancel"
+title = "Cancel"
+tier = "T2"
+preview = true
+target = "none"
+params_schema = "schemas/head.json"
+effects = ["campaigns.cancel"]
+
+[bundle]
+executables = ["bin/*.py", "node/*.py"]

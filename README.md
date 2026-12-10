@@ -1,0 +1,102 @@
+# oarbank-ci
+
+Self-hosted CI for your GitHub repositories, on the machines you already own.
+
+`oarbank-ci` is an [Oarbank](https://docs.codonic.dev/oarbank/) module. Oarbank spreads jobs across your Macs and
+Linux boxes, keeps them out of the way while people work, and sandboxes every job. This module turns that fleet into
+a CI system:
+
+- **Results are GitHub checks.** Every job is a check run on the commit with its log tail, compiler annotations and
+  conclusion. No GitHub Actions minutes, no self-hosted runner fees, nothing to pay GitHub.
+- **No inbound ports.** A watcher polls GitHub with conditional requests (unchanged answers are free against the
+  rate limit). No webhooks, no public IP, no tunnel.
+- **Three lanes.** `linux`: a fresh container per job from a signed image. `macos`: Xcode, SwiftPM and the iOS
+  Simulator as a dedicated account on a Mac (needs Oarbank host sessions, see below). `vm`: a throwaway macOS VM
+  per job, for GUI tests and anything that needs a clean machine.
+- **One small file per repo.** `.oarbank/ci.toml` lists the jobs; shared setup comes from profiles (Rust, Rust for
+  Apple platforms, Android, Node, Python, or your own).
+- **Safe for public repositories.** Pull requests from forks and outside contributors wait for a maintainer's
+  `/ci approve` on the exact commit. Public repositories get containers and VMs only, never a shared host account.
+- **Built on Oarbank's scheduling.** Jobs go where their lane, cores and memory fit; a new push cancels the old
+  commit's jobs; scheduled jobs (cron) run once per slot; nodes that sleep or die hand their jobs to another node.
+
+```toml
+# .oarbank/ci.toml
+version = 1
+branches = ["main"]
+profiles = ["rust"]
+
+[[job]]
+name = "test"
+lane = "linux"
+run = "cargo test --locked"
+timeout = "30m"
+
+[[job]]
+name = "ios"
+lane = "macos"
+xcode = ">=16"
+simulator = "iPhone 16"
+run = "xcodebuild test -scheme App -destination \"id=$OARBANK_CI_SIMULATOR_ID\""
+```
+
+## Get started
+
+You need an Oarbank coordinator and at least one node ([install Oarbank](https://docs.codonic.dev/oarbank/get-started)).
+Then, about ten minutes:
+
+1. **Install the module** from the [latest release](https://github.com/roeehrl/oarbank-module-ci/releases):
+   ```bash
+   oarbank module install ci-0.1.0.mfb
+   oarbank module approve ci@0.1.0
+   oarbank module enable ci@0.1.0
+   ```
+2. **Create the GitHub App** (one browser click; the key is saved to a file only you can read):
+   ```bash
+   uvx --from git+https://github.com/roeehrl/oarbank-module-ci oarbank-ci-setup
+   ```
+   It prints the three commands that hand the App to the module, and the link that installs it on your repositories.
+3. **Add `.oarbank/ci.toml`** to a repository and push. The checks appear on the commit.
+
+The full walk-through, including the container runtime, image digests and checking that it works:
+[docs/setup.md](docs/setup.md).
+
+## Documentation
+
+| | |
+|---|---|
+| [Setup](docs/setup.md) | Install, the GitHub App, settings, the first green check |
+| [Add a repository](docs/add-a-repo.md) | Write `.oarbank/ci.toml` for a repo, with examples per language |
+| [Config reference](docs/config.md) | Every key of `.oarbank/ci.toml`, the profiles and the module settings |
+| [Security](docs/security.md) | Who can run code on your machines, tokens, secrets, public repositories |
+| [The vm lane](docs/vm-lane.md) | Building the golden macOS image and running jobs in throwaway VMs |
+| [Design](docs/design.md) | How it works inside, failure handling, and why it is built this way |
+
+## Status
+
+`0.1.0`, experimental.
+
+| Lane | Status |
+|---|---|
+| `linux` | Works with Oarbank core 2.10+ and a container runtime on the node (Docker, Colima or Podman). |
+| `macos` | Needs Oarbank's **host sessions** feature (a job running as a dedicated account outside the module sandbox, which Xcode and the Simulator require). It is being added to the core; until a node has it, `macos` jobs cannot run and their checks say why. |
+| `vm` | Needs host sessions too (Virtualization.framework), plus [Lume](https://github.com/trycua/cua/tree/main/libs/lume) and a golden image on the node. |
+
+Images are built for `linux/arm64` (Apple Silicon and arm64 Linux). `linux/amd64` images are planned.
+
+## Develop
+
+```bash
+uv sync --all-extras
+uv run pytest -q                                   # unit, flow and runner tests (a local git origin, a fake GitHub)
+uv run oarbank-sdk check oarbank-module.toml
+uv run oarbank-sdk conform .                       # Oarbank's conformance kit
+uv run oarbank-sdk bundle build . -o dist/ci.mfb
+```
+
+Layout: `oarbank_ci/` (watcher, planner, runner, executors, GitHub client, config parser), `bin/coordinator.py` and
+`node/` (entry points), `schemas/`, `ui/pages/`, `images/` (the linux lane's Dockerfiles), `tests/`.
+
+## License
+
+Apache-2.0.

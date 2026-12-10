@@ -1,0 +1,5 @@
+{
+ "name": "selftest",
+ "key_inputs": {"selftest": "71c3e214ac51b5a5355d95595b4d022bc31f50ebb66c4fd2d7140325da0b0d55"},
+ "expected": {"digest": "71c3e214ac51b5a5355d95595b4d022bc31f50ebb66c4fd2d7140325da0b0d55", "digest_version": 1}
+}

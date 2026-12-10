@@ -1,0 +1,19 @@
+{
+  "settings": {"github_app_id": "123456", "repos": ["example/app"]},
+  "workload_reports": [
+    {"t": "head", "repo": "example/app", "sha": "0123456789abcdef0123456789abcdef01234567", "event": "push",
+     "ref": "main", "pr": null, "private": true, "installation": 1, "head_repo": "example/app", "nonce": "",
+     "jobs": [["test", "linux", 1800, 0, 4, 6], ["mac", "macos", 3600, 0, 4, 8]], "checks": {"test": 11, "mac": 12}},
+    {"t": "head", "repo": "example/app", "sha": "89abcdef0123456789abcdef0123456789abcdef", "event": "pull_request",
+     "ref": "feature", "pr": 7, "private": false, "installation": 1, "head_repo": "someone/app", "nonce": "",
+     "jobs": [["test", "linux", 1800, 0, 4, 6]], "waiting": true},
+    {"t": "schedules", "repo": "example/app", "ref": "main", "sha": "0123456789abcdef0123456789abcdef01234567",
+     "private": true, "installation": 1, "jobs": [["nightly", "0 3 * * *", "linux", 3600, 1]]}
+  ],
+  "ops": [
+    {"verb": "start"}, {"verb": "stop"}, {"verb": "resume"},
+    {"verb": "rerun", "params": {"head": "0123456789abcdef0123456789abcdef"}},
+    {"verb": "approve", "params": {"head": "0123456789abcdef0123456789abcdef"}},
+    {"verb": "cancel", "params": {"head": "0123456789abcdef0123456789abcdef"}}
+  ]
+}

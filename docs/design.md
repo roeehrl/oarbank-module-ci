@@ -1,0 +1,166 @@
+# Design
+
+How `oarbank-ci` works inside, and why it is built this way. For using it, start with the [README](../README.md).
+
+## Goals
+
+- **CI on machines you own**, with results where developers already look: GitHub checks on the commit and the pull
+  request.
+- **Nothing to pay GitHub** and nothing GitHub can start charging for: no Actions minutes, no self-hosted runner
+  registration.
+- **No inbound network.** Many home and office fleets sit behind NAT with no fixed IP.
+- **Isolation per job** that matches the work: containers for Linux, a clean account for Xcode, a throwaway VM for GUI
+  tests.
+- **Scheduling that respects the machines' other work.** Oarbank already knows which machines are busy, which have
+  people at them, and what each can run.
+- **Safe defaults for public repositories.**
+
+## Why Oarbank is the engine, not GitHub's runner
+
+The obvious alternative is to have Oarbank keep GitHub's self-hosted runner registered on each machine. We chose to
+make Oarbank the CI engine instead:
+
+| | Self-hosted GitHub runners | Oarbank as the engine (this module) |
+|---|---|---|
+| Cost | Subject to whatever GitHub charges for self-hosted minutes on private repositories | GitHub only receives check results |
+| Placement | GitHub hands a job to any runner with the right labels; it cannot see that a machine is busy or has someone at it | Oarbank places each job by lane, cores, memory and the machine's protection rules, and moves it when a node goes away |
+| Inbound | Runner long-polls GitHub (fine) but needs an App with repository administration to mint registration tokens | Read-only polling with conditional requests |
+| Config | Workflow YAML and Marketplace actions | A short TOML file and profiles; no Marketplace actions |
+| Lock-in | GitHub Actions' runner and its forced updates | The GitHub REST API only; another forge could be added |
+
+The cost is building the GitHub glue (polling, check runs, comment commands) and giving up Marketplace actions.
+
+## Architecture
+
+```
+ GitHub  ◀── check runs (create, progress, conclude) ───────────────┐
+   ▲                                                                 │
+   │ poll: open PRs, branch heads, .oarbank/ci.toml, comments        │
+   │ (conditional requests; 304s are free)                           │
+ ┌─┴───────────────────────┐   reports    ┌──────────────────────────┴───────────┐
+ │ watcher workload        │ ───────────▶ │ coordinator side (pure, no network)  │
+ │ one per fleet, holds    │  (4 KiB      │ workload.report → store "heads"      │
+ │ the App key             │   each)      │ campaign.tick  → campaigns, jobs,    │
+ └─────────────────────────┘              │                  cancellations       │
+                                          └───────────────┬──────────────────────┘
+                                                          │ jobs (stage = lane)
+                                          ┌───────────────▼──────────────────────┐
+                                          │ runner on a node                     │
+                                          │ mints tokens, checks out, reports    │
+                                          │  └▶ executor: container | host       │
+                                          │               session | VM           │
+                                          └──────────────────────────────────────┘
+```
+
+### The watcher (workload, node side)
+
+One instance for the whole fleet (`seat = "fleet"`); Oarbank moves it if its node goes. Every `poll_s` seconds it:
+
+1. Lists the App's installations and their repositories (or the `repos` setting).
+2. For each repository, reads the open pull requests and the heads of the configured branches. GitHub answers
+   unchanged lists with `304 Not Modified`, which costs nothing against the rate limit.
+3. For a new head: reads `.oarbank/ci.toml` at that commit, applies the trust policy, creates the queued check runs
+   (or one `approval` or `config` check), and **reports** the head to the coordinator: repository, commit, event,
+   jobs (name, lane, timeout, cores, memory) and the check run ids. Reports are batched under Oarbank's 4 KiB limit.
+4. Closes the checks of superseded heads, concludes checks no node finished in time (`Lost`), reports cron
+   schedules, and reads new `/ci rerun` and `/ci approve` comments.
+
+It keeps no queue of its own. After a restart it compares the heads with the check runs the App already posted on
+each commit, so nothing runs twice and nothing is missed.
+
+### The coordinator side (pure)
+
+Oarbank's coordinator calls the module's verbs; they have no network access and their answers are pure functions of
+their input, which Oarbank's conformance kit checks.
+
+- `workload.report` stores each reported head in the module's store (`heads`), state `new`, or `waiting` for an
+  approval.
+- `campaign.tick` (every few seconds) plans new heads: one campaign per commit, one job per CI job, the job's stage
+  is its lane, priority pull requests > pushes > schedules. A newer head for the same branch or pull request cancels
+  the older head's campaign. Due cron schedules become heads. Finished campaigns are summarized.
+- Console operations (`start`, `stop`, `resume`, `rerun`, `approve`, `cancel`) turn into the same store writes and
+  cancellations.
+
+### The runner (stage, node side)
+
+For each job, on whichever node Oarbank placed it:
+
+1. Mints two installation tokens, both limited to the repository: `checks: write` for reporting, `contents: read` for
+   the checkout. The job never sees either.
+2. Marks the check `in_progress`, checks the commit out through a per-node mirror (fast fetches, submodules
+   included), and reads the job from `.oarbank/ci.toml` at that commit.
+3. Hands the checkout and the job's script (profile setup, then `run`) to the lane's executor. Every 30 s it posts the
+   log's tail to the check.
+4. Concludes the check: `success`, `failure` with the tail and annotations parsed from compiler output, `timed_out` or
+   `cancelled`. Logs are scrubbed of tokens first.
+5. If the node itself fails (no container runtime, the VM did not boot), it exits with Oarbank's "transient" code: the
+   check goes back to `queued` and Oarbank runs the job elsewhere.
+
+### Executors
+
+| Lane | Executor | Isolation |
+|---|---|---|
+| `linux` | Oarbank's container broker: a fresh container per job from a digest-pinned, signed image; the checkout, a log directory and named caches mounted | Container; no secrets |
+| `macos` | An Oarbank **host session**: the job runs as a dedicated, non-admin account from a pool the owner provisions, in that account's launchd user domain, with a fresh home and workspace; every process of the account is ended afterwards | Separate account; per-job simulator, deleted after |
+| `vm` | From a host session: clone a golden Lume image, boot it, run over SSH, delete the clone ([vm-lane.md](vm-lane.md)) | Whole VM per job |
+
+Xcode, `simctl` and the Virtualization framework cannot run inside Oarbank's module sandbox (it denies the XPC and
+Mach services they need). Host sessions are the generic Oarbank core feature that runs a stage's command outside the
+sandbox, as a pooled account, with the owner's approval per module and per node. They are useful well beyond CI (GUI
+tests, VM tooling), which is why they belong in the core rather than in a helper installed beside it.
+
+## Scheduling
+
+- **Lanes are stages** with their own resource requirements, so a node takes only what it has cores and memory for,
+  and Oarbank's protection (lower priority, pause or stop while someone uses the machine) applies to CI like to any
+  other fleet work.
+- **One campaign per commit.** Cancelling a superseded commit is one `campaigns.cancel`.
+- **Quiet jobs** (`quiet = true`) are for tests with real-time deadlines. They reserve `quiet_cpu` cores, so they run
+  alone on their node. If protection throttles one mid-run, the runner stops it and asks for a requeue rather than
+  report a deadline miss that was not the code's fault.
+- **Schedules** fire once per matching minute (UTC), on the newest commit of the repository's first configured
+  branch; missed slots are not caught up.
+
+## Trust
+
+See [security.md](security.md). In short: private repositories run everything; public repositories run pushes and
+pull requests from trusted authors in the same repository; everything else waits for `/ci approve` on that exact
+commit, and public repositories use containers and VMs only.
+
+## Failure handling
+
+| Failure | What happens |
+|---|---|
+| A node sleeps or dies mid-job | Oarbank's lease expires and it runs the job on another node; the check goes back to `queued`. |
+| The coordinator is down | Nothing is scheduled; the watcher keeps polling. When it returns, heads are reported again and deduplicated. |
+| The watcher's node goes | Oarbank starts the watcher on another node; it rebuilds its view from GitHub. |
+| GitHub errors or rate limits | Exponential backoff up to 10 minutes, honouring `Retry-After`. |
+| A check left `queued` or `in_progress` with no live job | Concluded `cancelled` ("Lost") after its timeout plus 30 minutes; `/ci rerun` runs it again. |
+| Disk filling | Workspaces are deleted after every job; the node's doctor reports unhealthy below 30 GB free, so it takes no CI until cleaned. |
+| Simulator or VM leftovers | Per-job names (`oarci-<id>`); each job sweeps stopped leftovers. |
+| Wrong Xcode on a node | The job fails at once with the version the node has and the one the job asked for. |
+| A job hangs | Its timeout stops it and concludes the check `timed_out`. |
+| A newer commit | The old commit's queued jobs are cancelled and its checks concluded `cancelled` ("superseded by …"). |
+
+## Limits and known gaps
+
+- GitHub's own **Re-run** button sends a webhook, which this module does not receive. Use `/ci rerun` or the console.
+- **Marketplace actions** are not supported. Jobs are shell commands.
+- **Linux images** are `linux/arm64` only for now.
+- Per-job **secrets** (deploy keys, signing identities) are deliberately not offered to per-commit jobs. A release
+  flow that a person starts is a separate design.
+- The `macos` and `vm` lanes need Oarbank core host sessions.
+
+## Code map
+
+| Path | What |
+|---|---|
+| `oarbank_ci/watcher.py` | The watcher workload |
+| `oarbank_ci/planner.py`, `bin/coordinator.py` | The coordinator verbs |
+| `oarbank_ci/runner.py`, `node/runner.py` | The runner |
+| `oarbank_ci/executors.py` | Checkout, containers, host sessions, simulators, VMs |
+| `oarbank_ci/github.py`, `oarbank_ci/rsa.py` | GitHub REST client with ETags; App JWTs signed in pure Python |
+| `oarbank_ci/config.py`, `oarbank_ci/profiles.py`, `oarbank_ci/cron.py`, `oarbank_ci/policy.py` | The repo file, profiles, cron, trust |
+| `oarbank_ci/logs.py` | Log tails, redaction, annotations |
+| `oarbank_ci/setup.py` | `oarbank-ci-setup`, the GitHub App manifest flow |
+| `tests/` | Units, the whole flow against a fake GitHub, and the runner end to end with a local git origin |

@@ -1,0 +1,27 @@
+[project]
+name = "oarbank-ci"
+version = "0.1.0"
+description = "Self-hosted CI for GitHub repositories on the machines you own, as an Oarbank module"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = []          # oarbank-ci-setup is stdlib only; on nodes the Oarbank runtime provides oarbank-sdk
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "oarbank-sdk"]
+
+[project.scripts]
+oarbank-ci-setup = "oarbank_ci.setup:main"
+
+[tool.uv.sources]
+oarbank-sdk = { git = "https://github.com/roeehrl/oarbank-sdk", tag = "v1.8.0" }
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["oarbank_ci"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

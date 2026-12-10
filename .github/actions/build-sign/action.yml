@@ -1,0 +1,44 @@
+name: build-sign
+description: Build images/<name>, push it as :latest and :<date>, sign the digest with cosign, and record it.
+inputs:
+  name: { required: true, description: "directory under images/" }
+  base: { required: false, default: "", description: "digest-pinned reference of the image it builds on" }
+  cosign_key: { required: true, description: "cosign private key (PEM)" }
+  cosign_password: { required: true, description: "its password" }
+outputs:
+  ref: { description: "the pushed image, by digest", value: "${{ steps.ref.outputs.ref }}" }
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ github.token }}" }
+    - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+    - id: date
+      shell: bash
+      run: echo "d=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+    - id: build
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: images/${{ inputs.name }}
+        platforms: linux/arm64
+        push: true
+        provenance: false
+        build-args: ${{ inputs.base != '' && format('BASE={0}', inputs.base) || '' }}
+        tags: |
+          ${{ env.PREFIX }}/${{ inputs.name }}:latest
+          ${{ env.PREFIX }}/${{ inputs.name }}:${{ steps.date.outputs.d }}
+    - id: ref
+      shell: bash
+      run: echo "ref=$PREFIX/${{ inputs.name }}@${{ steps.build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+    - name: Sign
+      shell: bash
+      env:
+        COSIGN_KEY: ${{ inputs.cosign_key }}
+        COSIGN_PASSWORD: ${{ inputs.cosign_password }}
+      run: |
+        printf '%s' "$COSIGN_KEY" > "$RUNNER_TEMP/cosign.key"
+        cosign sign --yes --tlog-upload=false --key "$RUNNER_TEMP/cosign.key" "${{ steps.ref.outputs.ref }}"
+        rm -f "$RUNNER_TEMP/cosign.key"
+        cosign verify --insecure-ignore-tlog --key keys/images.pub "${{ steps.ref.outputs.ref }}" >/dev/null
+        echo "- \`${{ inputs.name }}\`: \`${{ steps.ref.outputs.ref }}\`" >> "$GITHUB_STEP_SUMMARY"

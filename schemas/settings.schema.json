@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "oarbank-ci settings",
+  "type": "object",
+  "properties": {
+    "github_app_id": {
+      "type": "string",
+      "pattern": "^[0-9]{1,12}$",
+      "title": "GitHub App ID",
+      "description": "The numeric ID of your GitHub App (oarbank-ci-setup prints it).",
+      "x-oarbank": {
+        "scope": "fleet"
+      }
+    },
+    "github_api": {
+      "type": "string",
+      "format": "uri",
+      "default": "https://api.github.com",
+      "title": "GitHub API URL",
+      "description": "Change only for GitHub Enterprise Server.",
+      "x-oarbank": {
+        "scope": "fleet",
+        "advanced": true
+      }
+    },
+    "github_git": {
+      "type": "string",
+      "default": "https://github.com",
+      "title": "Git server URL",
+      "description": "Base URL repositories are cloned from. Change it only for GitHub Enterprise Server.",
+      "x-oarbank": {
+        "scope": "fleet",
+        "advanced": true
+      }
+    },
+    "repos": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+      },
+      "maxItems": 500,
+      "title": "Repositories",
+      "default": [],
+      "description": "Only these repositories (owner/name). Empty: every repository the App is installed on that has .oarbank/ci.toml.",
+      "x-oarbank": {
+        "scope": "fleet"
+      }
+    },
+    "poll_s": {
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 600,
+      "default": 30,
+      "title": "Poll interval (s)",
+      "description": "How often the watcher asks GitHub for new commits. Unchanged answers don't count against GitHub's rate limit.",
+      "x-oarbank": {
+        "scope": "fleet"
+      }
+    },
+    "public_trust": {
+      "enum": [
+        "collaborators",
+        "approval"
+      ],
+      "default": "collaborators",
+      "title": "Public pull requests",
+      "description": "collaborators: same-repository pull requests by the owner, members and collaborators run; others wait for `/ci approve`. approval: every public pull request waits.",
+      "x-oarbank": {
+        "scope": "fleet"
+      },
+      "type": "string"
+    },
+    "public_lanes": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "linux",
+          "macos",
+          "vm"
+        ],
+        "type": "string"
+      },
+      "uniqueItems": true,
+      "default": [
+        "linux",
+        "vm"
+      ],
+      "title": "Lanes for public repositories",
+      "description": "Lanes a public repository may use. macos runs in a host session shared between jobs, so it is off by default.",
+      "x-oarbank": {
+        "scope": "fleet",
+        "advanced": true
+      }
+    },
+    "console_url": {
+      "type": "string",
+      "maxLength": 300,
+      "default": "",
+      "title": "Console link",
+      "description": "Where a check's Details link points, for example your console's CI page. Empty: GitHub's own page.",
+      "x-oarbank": {
+        "scope": "fleet"
+      }
+    },
+    "images": {
+      "type": "object",
+      "title": "Container images",
+      "description": "Image name -> digest-pinned reference, for the linux lane. Defaults: the images this module publishes.",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "@sha256:[0-9a-f]{64}$"
+      },
+      "default": {},
+      "x-oarbank": {
+        "scope": "fleet",
+        "advanced": true
+      }
+    },
+    "profiles": {
+      "type": "object",
+      "title": "Profiles",
+      "description": "Your own profiles, added to the built-in ones (rust, rust-apple, android, node, python); see docs/config.md.",
+      "additionalProperties": {
+        "type": "object"
+      },
+      "default": {},
+      "x-oarbank": {
+        "scope": "fleet",
+        "advanced": true
+      }
+    },
+    "lanes": {
+      "type": "object",
+      "title": "Lane resources",
+      "description": "Default cores and memory a job reserves, per lane: {\"linux\": {\"cpu\": 4, \"mem_gb\": 6}}.",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "cpu": {
+            "type": "number",
+            "minimum": 0.5,
+            "maximum": 64
+          },
+          "mem_gb": {
+            "type": "number",
+            "minimum": 0.25,
+            "maximum": 256
+          }
+        }
+      },
+      "default": {},
+      "x-oarbank": {
+        "scope": "fleet",
+        "advanced": true
+      }
+    },
+    "quiet_cpu": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 256,
+      "default": 12,
+      "title": "Cores for quiet jobs",
+      "description": "Cores a `quiet = true` job reserves, so it runs alone on its node. Set it to your nodes' core count.",
+      "x-oarbank": {
+        "scope": "fleet",
+        "advanced": true
+      }
+    },
+    "vm_image": {
+      "type": "string",
+      "maxLength": 100,
+      "default": "oarbank-ci-macos",
+      "title": "VM golden image",
+      "description": "The Lume image the vm lane clones for each job (see docs/vm-lane.md).",
+      "x-oarbank": {
+        "scope": "node",
+        "advanced": true
+      }
+    },
+    "vm_user": {
+      "type": "string",
+      "maxLength": 64,
+      "default": "admin",
+      "title": "VM user",
+      "description": "The account in the golden image that jobs run as.",
+      "x-oarbank": {
+        "scope": "node",
+        "advanced": true
+      }
+    }
+  }
+}

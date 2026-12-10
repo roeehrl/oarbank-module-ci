@@ -1,0 +1,14 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "oarbank-ci result",
+ "type": "object",
+ "properties": {
+  "selftest": {"type": "boolean"},
+  "digest": {"type": "string"},
+  "conclusion": {"enum": ["success", "failure", "cancelled", "timed_out", "neutral", "skipped", "action_required"]},
+  "seconds": {"type": "number", "minimum": 0},
+  "node": {"type": "string", "maxLength": 128},
+  "exit_code": {"type": ["integer", "null"]},
+  "annotations": {"type": "integer", "minimum": 0}
+ }
+}

@@ -1,0 +1,62 @@
+# Builds the linux lane's images, pushes them to ghcr.io/<owner>/oarbank-ci/<name> and signs each by digest with the
+# cosign key whose public half is keys/images.pub (the module's container set accepts only images that key signed).
+# Repository secrets: COSIGN_PRIVATE_KEY (the PEM `cosign generate-key-pair` writes) and COSIGN_PASSWORD.
+name: images
+on:
+  push:
+    branches: [main]
+    paths: ["images/**", ".github/workflows/images.yml"]
+  schedule:
+    - cron: "17 4 * * 1"          # weekly, for base-image security updates
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: images
+  cancel-in-progress: false
+env:
+  PREFIX: ghcr.io/${{ github.repository_owner }}/oarbank-ci
+
+jobs:
+  base:
+    runs-on: ubuntu-24.04-arm
+    permissions: { contents: read, packages: write }
+    outputs:
+      ref: ${{ steps.b.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: b
+        uses: ./.github/actions/build-sign
+        with: { name: base, cosign_key: "${{ secrets.COSIGN_PRIVATE_KEY }}", cosign_password: "${{ secrets.COSIGN_PASSWORD }}" }
+
+  layer1:
+    needs: base
+    runs-on: ubuntu-24.04-arm
+    permissions: { contents: read, packages: write }
+    strategy:
+      matrix: { name: [rust, node, python] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: b
+        uses: ./.github/actions/build-sign
+        with:
+          name: ${{ matrix.name }}
+          base: ${{ needs.base.outputs.ref }}
+          cosign_key: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          cosign_password: ${{ secrets.COSIGN_PASSWORD }}
+
+  android:
+    needs: layer1
+    runs-on: ubuntu-24.04-arm
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Find the rust image just built
+        id: rust
+        run: echo "ref=$PREFIX/rust@$(docker buildx imagetools inspect "$PREFIX/rust:latest" --format '{{json .Manifest.Digest}}' | tr -d '"')" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/build-sign
+        with:
+          name: android
+          base: ${{ steps.rust.outputs.ref }}
+          cosign_key: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          cosign_password: ${{ secrets.COSIGN_PASSWORD }}

@@ -1,0 +1,202 @@
+{
+ "ui_contract": "1.2",
+ "title": "CI",
+ "body": [
+  {
+   "type": "text",
+   "text": "Every commit the `watcher` workload sees on GitHub becomes one campaign with one job per CI job in the repository's `.oarbank/ci.toml`. Each job's result appears on GitHub as a check run. Start CI once with **Start CI**; set the module secret `github_app_key` and the setting `github_app_id` first (docs/setup.md)."
+  },
+  {
+   "type": "columns",
+   "children": [
+    {
+     "type": "stat",
+     "label": "commits waiting for a node",
+     "source": {
+      "query": "store",
+      "params": {
+       "collection": "heads"
+      },
+      "group_by": "state",
+      "agg": {
+       "sha": "count"
+      }
+     },
+     "field": "sha",
+     "format": ",d"
+    },
+    {
+     "type": "stat",
+     "label": "jobs passed",
+     "source": {
+      "query": "results",
+      "agg": {
+       "passed": "sum"
+      }
+     },
+     "field": "passed",
+     "format": ",.0f"
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "title": "Commits",
+   "children": [
+    {
+     "type": "table",
+     "source": {
+      "query": "store",
+      "params": {
+       "collection": "heads"
+      },
+      "order_by": "seen",
+      "limit": 100,
+      "descending": true
+     },
+     "columns": [
+      {
+       "key": "repo",
+       "type": "code"
+      },
+      {
+       "key": "sha",
+       "type": "code"
+      },
+      {
+       "key": "event"
+      },
+      {
+       "key": "ref"
+      },
+      {
+       "key": "pr",
+       "label": "PR",
+       "type": "integer"
+      },
+      {
+       "key": "state"
+      },
+      {
+       "key": "ok",
+       "label": "passed",
+       "type": "bool"
+      },
+      {
+       "key": "seen",
+       "label": "seen",
+       "type": "relative_time"
+      }
+     ],
+     "row_actions": [
+      {
+       "op": "self.rerun",
+       "params": {
+        "head": "$row._key"
+       }
+      },
+      {
+       "op": "self.approve",
+       "params": {
+        "head": "$row._key"
+       }
+      },
+      {
+       "op": "self.cancel",
+       "params": {
+        "head": "$row._key"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "title": "Jobs",
+   "children": [
+    {
+     "type": "table",
+     "source": {
+      "query": "results",
+      "order_by": "at",
+      "limit": 100,
+      "descending": true
+     },
+     "columns": [
+      {
+       "key": "conclusion"
+      },
+      {
+       "key": "seconds",
+       "type": "number",
+       "format": ".0f"
+      },
+      {
+       "key": "node"
+      },
+      {
+       "key": "job_id",
+       "type": "integer"
+      },
+      {
+       "key": "at",
+       "type": "relative_time"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "title": "Setup",
+   "children": [
+    {
+     "type": "table",
+     "source": {
+      "query": "secrets"
+     },
+     "columns": [
+      {
+       "key": "name",
+       "type": "code"
+      },
+      {
+       "key": "set",
+       "type": "bool"
+      },
+      {
+       "key": "fingerprint",
+       "type": "code"
+      },
+      {
+       "key": "changed_at",
+       "label": "changed",
+       "type": "relative_time"
+      }
+     ],
+     "requires": "1.2",
+     "fallback": "placeholder"
+    },
+    {
+     "type": "action",
+     "action": {
+      "op": "self.start"
+     }
+    },
+    {
+     "type": "action",
+     "action": {
+      "op": "self.stop"
+     }
+    },
+    {
+     "type": "action",
+     "action": {
+      "op": "self.resume"
+     }
+    }
+   ]
+  }
+ ]
+}

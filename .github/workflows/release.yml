@@ -1,0 +1,49 @@
+# On a version tag (v0.1.0), build the module bundle and attach it to a GitHub release with its digest.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --all-extras && uv run pytest -q
+      - name: Build
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          grep -q "^version = \"$v\"" oarbank-module.toml || { echo "tag $GITHUB_REF_NAME does not match the manifest version"; exit 1; }
+          uv run oarbank-sdk bundle build . -o "dist/ci-$v.mfb" | tee dist/digest.txt
+          uv run oarbank-sdk bundle verify "dist/ci-$v.mfb"
+      - name: Image digests
+        run: |
+          prefix="ghcr.io/${GITHUB_REPOSITORY_OWNER}/oarbank-ci"
+          python3 - "$prefix" > dist/images.json <<'PY'
+          import json, subprocess, sys
+          prefix, out = sys.argv[1], {}
+          for n in ("base", "rust", "android", "node", "python"):
+              r = subprocess.run(["docker", "buildx", "imagetools", "inspect", f"{prefix}/{n}:latest",
+                                  "--format", "{{json .Manifest.Digest}}"], capture_output=True, text=True)
+              if r.returncode == 0 and r.stdout.strip():
+                  out[n] = f"{prefix}/{n}@{json.loads(r.stdout)}"
+          print(json.dumps(out, separators=(",", ":")))
+          PY
+          cat dist/images.json
+      - name: Release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          {
+            echo "Bundle digest: \`$(awk '{print $4}' dist/digest.txt)\`"
+            echo
+            echo "Install: \`oarbank module install ci-${GITHUB_REF_NAME#v}.mfb\`, then approve and enable (docs/setup.md)."
+            echo
+            echo "Images for the linux lane (signed by keys/images.pub):"
+            echo
+            echo '```bash'
+            echo "oarbank settings set images '$(cat dist/images.json)' --module ci"
+            echo '```'
+          } > dist/notes.md
+          gh release create "$GITHUB_REF_NAME" dist/*.mfb dist/images.json --title "$GITHUB_REF_NAME" --notes-file dist/notes.md
