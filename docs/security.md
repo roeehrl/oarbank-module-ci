@@ -22,6 +22,12 @@ the watcher asks GitHub for each commenter's permission.
 Public repositories also use only the lanes in `public_lanes` (default `linux` and `vm`): a fresh container or a
 throwaway VM, never a `macos` host session, whose account is shared between jobs on that node.
 
+A host session is Oarbank's highest-trust grant: the job runs as a real local account outside the sandbox. You
+approve it per module version, assign it per node, and can turn it off fleet-wide (`host_sessions` setting). Each
+attempt gets a fresh home, and every process of the account is ended afterwards. The account's files outside its home,
+and anything the OS lets any local user read, are visible to the job, so give host sessions only to Macs and
+repositories you trust.
+
 If you would rather not run outside contributions on your machines at all, keep `public_trust = "approval"` and run
 fork pull requests on GitHub's hosted runners (free for public repositories) with a small workflow, and let your
 fleet run the trusted pushes.

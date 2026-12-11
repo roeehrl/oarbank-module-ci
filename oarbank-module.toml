@@ -62,7 +62,7 @@ determinism = "none"
 secrets = ["github_app_key"]
 timeout_s = 23400
 retry = { max_attempts = 3 }
-requires = { resources = { cpu = 4, mem_gb = 8 }, platforms = ["darwin-arm64", "darwin-amd64"] }
+requires = { resources = { cpu = 4, mem_gb = 8 }, pools = { host_session = 1 }, platforms = ["darwin-arm64", "darwin-amd64"] }
 
 [[stages]]
 name = "vm"
@@ -70,7 +70,7 @@ determinism = "none"
 secrets = ["github_app_key", "vm_ssh_key"]
 timeout_s = 23400
 retry = { max_attempts = 3 }
-requires = { resources = { cpu = 4, mem_gb = 10 }, platforms = ["darwin-arm64"] }
+requires = { resources = { cpu = 4, mem_gb = 10 }, pools = { host_session = 1 }, platforms = ["darwin-arm64"] }
 
 # Quiet jobs (`quiet = true`: tests with real deadlines) run in these: admitted only where host protection limits
 # nothing, never slowed while they run, released and requeued if protection has to act. One at a time per node.
@@ -92,7 +92,7 @@ timeout_s = 1800
 run_to_completion = true
 exclusive = "timing"
 retry = { max_attempts = 3 }
-requires = { resources = { cpu = 4, mem_gb = 8 }, platforms = ["darwin-arm64", "darwin-amd64"] }
+requires = { resources = { cpu = 4, mem_gb = 8 }, pools = { host_session = 1 }, platforms = ["darwin-arm64", "darwin-amd64"] }
 
 [[workloads]]
 name = "watcher"
@@ -121,13 +121,18 @@ schema = "schemas/settings.schema.json"
 
 [sandbox]
 contract = 1
+# Lanes macos and vm run as a pooled local account on the Mac, outside the module sandbox (Xcode, the Simulator and
+# the Virtualization framework need it): the highest-trust grant, approved per module digest and assigned per node.
+# Create the pool on each Mac: sudo oarbank-node host-session-pool create oarbank-ci --slots 2
+# Open network: those jobs fetch toolchains and dependencies, like the build containers.
+host_session = { pool = "oarbank-ci", network = "open" }
 # The runner and the watcher talk only to GitHub's API, through the agent's allowlist proxy. Build containers get open
 # network (they fetch toolchains and dependencies): a separate grant you approve as full trust, and can switch off per
 # node or fleet (`oarbank open-network ...`). GitHub Enterprise Server needs its host here instead (rebuild the bundle).
 [sandbox.net]
 mode = "egress-allowlist"
 allow = ["api.github.com", "github.com"]
-open = ["containers"]
+open = ["containers"]          # host sessions join this grant through host_session.network
 
 # The linux lane's images (rust, android, node, python, base), built from images/ by this repo's workflow and signed
 # with keys/images.pub. Jobs name them through the `images` setting (name -> digest).

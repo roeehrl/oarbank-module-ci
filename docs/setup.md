@@ -10,7 +10,7 @@ From nothing to a green check on GitHub. Plan on about ten minutes once Oarbank 
   Podman), switched on for Oarbank (`oarbank settings set containers on_demand --node <node>`). Apple Silicon Macs
   and arm64 Linux machines can run the published images.
 - **For the `macos` lane**: Xcode on the node (`xcode-select -p` points at it, `sudo xcodebuild -runFirstLaunch` done)
-  and an Oarbank core with host sessions. See [Status](../README.md#status).
+  and a host-session pool ([below](#mac-nodes-the-macos-and-vm-lanes)).
 - **For the `vm` lane**: [docs/vm-lane.md](vm-lane.md).
 - **A GitHub account or organization** that owns the repositories. The free plan is fine.
 - **[uv](https://docs.astral.sh/uv/)** on the machine where you run the setup tool.
@@ -112,6 +112,27 @@ oarbank op run mod.ci.start          # or the console: Modules → ci → Start 
 
 The watcher (an Oarbank workload, one instance for the fleet) starts polling. Its health is on the module page:
 "polled at …" means it reached GitHub with the App.
+
+## Mac nodes: the `macos` and `vm` lanes
+
+These lanes run as an Oarbank **host session**: a pooled local account on the Mac, in its own launchd user domain,
+outside the module sandbox. Each attempt gets a fresh home that is wiped afterwards, and every process of the
+account is ended. Only the node caches (`data:cache`, `data:mirrors`) persist. It is Oarbank's highest-trust grant,
+so it takes three steps from you:
+
+1. **Create the pool** on each Mac that should run them (two slots means two jobs at a time):
+   ```bash
+   sudo oarbank-node host-session-pool create oarbank-ci --slots 2 --modules ci
+   ```
+2. **Approve** the module's host-session request when you approve its grants. It shows as HIGHEST TRUST, and its open
+   network joins the containers' open-network grant.
+3. **Assign** the pool to the module on each node:
+   ```bash
+   oarbank host-session assign <node> ci
+   ```
+
+Until then, `macos` jobs wait. `oarbank explain` names the reason (`HOST_SESSION_NOT_ASSIGNED`, `_POOL_MISSING`,
+`_BUSY` …). You can turn host sessions off everywhere at once with the `host_sessions` setting.
 
 ## 7. Add a repository
 

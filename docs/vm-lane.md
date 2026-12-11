@@ -5,8 +5,13 @@ what a shared Mac account cannot give you: a logged-in GUI session, screen recor
 machine nobody else's job has touched, or a different macOS version from the host's.
 
 It uses [Lume](https://github.com/trycua/cua/tree/main/libs/lume) (MIT) on Apple Silicon, which runs macOS guests
-through Apple's Virtualization framework. Like the `macos` lane, it needs an Oarbank core with host sessions,
-because the Virtualization framework cannot run inside the module sandbox.
+through Apple's Virtualization framework. Like the `macos` lane, it runs in an Oarbank host session, because the
+Virtualization framework cannot run inside the module sandbox.
+
+> **Not verified yet.** A host-session account is never logged in and has no password. On macOS 15 and later the
+> Virtualization framework may need an unlocked login keychain, and perhaps a GUI session, for that account. If VMs
+> fail to start from a host session on your Macs, the `vm` lane needs a dedicated auto-login account per Mac (only one
+> account per Mac can auto-login). Treat this lane as experimental until that is settled.
 
 ## How a job runs
 

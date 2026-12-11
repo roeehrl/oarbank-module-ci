@@ -79,8 +79,8 @@ The full walk-through, including the container runtime, image digests and checki
 | Lane | Status |
 |---|---|
 | `linux` | Works with a container runtime on the node (Docker, Colima or Podman) and the module's open-network grant for containers approved. |
-| `macos` | Needs Oarbank's **host sessions** feature (a job running as a dedicated account outside the module sandbox, which Xcode and the Simulator require). It is being added to the core; until a node has it, `macos` jobs cannot run and their checks say why. |
-| `vm` | Needs host sessions too (Virtualization.framework), plus [Lume](https://github.com/trycua/cua/tree/main/libs/lume) and a golden image on the node. |
+| `macos` | Runs in an Oarbank **host session**: a pooled account on the Mac, outside the module sandbox, which Xcode and the Simulator need. You create the pool and assign it per node ([setup](docs/setup.md#mac-nodes-the-macos-and-vm-lanes)). Headless builds and tests work. Tests that need a logged-in GUI (UI tests, screen capture) are not verified yet. |
+| `vm` | Host session plus [Lume](https://github.com/trycua/cua/tree/main/libs/lume) and a golden image. **Unverified:** Apple's Virtualization framework may need an unlocked login keychain or GUI login that a pooled account doesn't have. See [vm-lane.md](docs/vm-lane.md). |
 
 Images are built for `linux/arm64` (Apple Silicon and arm64 Linux). `linux/amd64` images are planned.
 

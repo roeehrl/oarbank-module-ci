@@ -215,15 +215,14 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
             env["OARBANK_CI_XCODE"] = job.xcode
             setup.insert(0, XCODE_CHECK)
     script = job_script(setup, job.run)
+    stdin = None
     if lane == "vm":
         script_path = workdir / "job.sh"
         script_path.write_text(script, encoding="utf-8")
-        key_path = workdir / ".vm_key"
-        key_path.write_text(secrets.get("vm_ssh_key") or "", encoding="utf-8")
-        key_path.chmod(0o600)
+        stdin = secrets.get("vm_ssh_key") or ""             # the script keeps it in a private temp file
         env.update({"OARBANK_CI_VM_IMAGE": settings.get("vm_image") or "oarbank-ci-macos",
                     "OARBANK_CI_VM_USER": settings.get("vm_user") or "admin",
-                    "OARBANK_CI_VM_KEY": str(key_path), "OARBANK_CI_VM_SCRIPT": str(script_path)})
+                    "OARBANK_CI_VM_SCRIPT": os.path.relpath(script_path, workdir)})
         script = VM_RUN
 
     stop = threading.Event()
@@ -239,7 +238,7 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
 
     threading.Thread(target=tail_loop, daemon=True).start()
     try:
-        r = ex.run(script, env, log, job.timeout_s)
+        r = ex.run(script, env, log, job.timeout_s, stdin=stdin)
     except InfraError as e:
         stop.set()
         rep.requeue(e.detail[:200])
@@ -247,9 +246,6 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
     finally:
         stop.set()
         ex.cleanup()
-        for f in (workdir / ".vm_key",):
-            if f.exists():
-                f.unlink()
 
     text = redact(log.read_text(errors="replace"))
     seconds = time.time() - started

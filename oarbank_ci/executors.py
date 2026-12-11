@@ -95,13 +95,17 @@ class LocalExecutor:
                 "OARBANK_CI_CACHE": str(self.cache), "OARBANK_CI_MIRRORS": str(self.cache / "mirrors"),
                 "TMPDIR": str(self.workdir / "tmp")}
 
-    def _run(self, script: str, env: dict, log: Path, timeout_s: float) -> StepResult:
+    def _run(self, script: str, env: dict, log: Path, timeout_s: float, stdin: str | None = None) -> StepResult:
         (self.workdir / "home").mkdir(parents=True, exist_ok=True)
         (self.workdir / "tmp").mkdir(parents=True, exist_ok=True)
         start = time.time()
         with open(log, "ab") as out:
             p = subprocess.Popen(["/bin/bash", "-c", script], env={**self.env_base(), **env}, cwd=str(self.workdir),
+                                 stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                                  stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+            if stdin is not None:
+                p.stdin.write(stdin.encode())
+                p.stdin.close()
             try:
                 code = p.wait(timeout=timeout_s)
             except subprocess.TimeoutExpired:
@@ -112,8 +116,8 @@ class LocalExecutor:
     def checkout(self, env: dict, log: Path, timeout_s: float = 900) -> StepResult:
         return self._run(CHECKOUT_SCRIPT, env, log, timeout_s)
 
-    def run(self, script: str, env: dict, log: Path, timeout_s: float) -> StepResult:
-        return self._run(script, env, log, timeout_s)
+    def run(self, script: str, env: dict, log: Path, timeout_s: float, stdin: str | None = None) -> StepResult:
+        return self._run(script, env, log, timeout_s, stdin)
 
     def cleanup(self):
         pass
@@ -173,57 +177,75 @@ class ContainerExecutor:
     def checkout(self, env: dict, log: Path, timeout_s: float = 900) -> StepResult:
         return self._run(CHECKOUT_SCRIPT, env, timeout_s, with_caches=False)
 
-    def run(self, script: str, env: dict, log: Path, timeout_s: float) -> StepResult:
-        return self._run(script, env, timeout_s, with_caches=True)
+    def run(self, script: str, env: dict, log: Path, timeout_s: float, stdin: str | None = None) -> StepResult:
+        return self._run(script, env, timeout_s, with_caches=True)       # linux jobs get no stdin
 
     def cleanup(self):
         pass
 
 
 class HostSessionExecutor:
-    """Lane macos: steps run as the node's CI account in its own user session (core feature "host sessions").
+    """Lanes macos and vm: steps run as the node's pooled CI account, in its own launchd user domain, outside the module
+    sandbox (Oarbank core 2.12 host sessions, broker verb `host_session.run`).
 
-    The broker verb and its fields follow the proposal agreed with Oarbank core (`host_session.run`: argv, cwd, env,
-    timeout_s -> exit_code, timed_out). This class is the only place that knows them."""
+    The session's cwd is the job's work directory; the account's home is fresh for each attempt and wiped after it.
+    The node caches (`data:cache`, `data:mirrors`) are shared into the session, so they persist across jobs."""
     lane = "macos"
+    SHARES = ("data:cache", "data:mirrors")
+    # Refusals that are about this node, not the job: Oarbank runs the job elsewhere.
+    REFUSALS = {
+        "host_session_not_granted": "host sessions are not granted to this module on this node (oarbank host-session assign)",
+        "host_session_unsupported": "this node cannot run host sessions",
+        "host_session_unavailable": "no free host-session slot on this node",
+        "network_disabled": "the owner turned open networking off on this node (oarbank open-network resume)",
+    }
 
     def __init__(self, workdir: Path, data_dir: Path):
         from oarbank_sdk import broker
         if not broker.available():
             raise InfraError("ci/no_host_session", "this node's agent offers no broker")
-        self.broker, self.workdir, self.data = broker, workdir, data_dir
+        self.broker, self.workdir = broker, workdir
+        self.shared: dict = {}
         try:
-            st = broker.status()
+            st = broker.status().get("host_session") or {}
         except broker.BrokerError as e:
             raise InfraError("ci/no_host_session", e.detail) from None
-        if not (st.get("host_session") or {}).get("available"):
-            raise InfraError("ci/no_host_session", "this node has no host sessions (needs Oarbank core with "
-                                                   "host sessions, granted for this module)")
+        if not st.get("available"):
+            raise InfraError("ci/no_host_session", "host sessions are not available on this node"
+                             + (f": {st['reason']}" if st.get("reason") else ""))
+
+    def _call(self, argv: list[str], env: dict, timeout_s: float, stdin: str | None = None):
+        try:
+            return self.broker.host_session_run(argv, cwd=".", env=env, timeout_s=timeout_s, stdin=stdin,
+                                                share=list(self.SHARES))
+        except self.broker.BrokerError as e:
+            raise InfraError(f"ci/{e.code}", self.REFUSALS.get(e.code, e.detail)) from None
 
     def env_base(self) -> dict:
-        return {"CI": "true", "OARBANK_CI": "1", "OARBANK_CI_SRC": str(self.workdir / "src"),
-                "OARBANK_CI_CACHE": str(self.data / "cache"), "OARBANK_CI_MIRRORS": str(self.data / "mirrors")}
+        if not self.shared:
+            r = self._call(["/usr/bin/true"], {}, 60)        # shares the caches and learns where they are
+            self.shared = r.shared or {}
+        cache = self.shared.get("data:cache") or ""
+        return {"CI": "true", "OARBANK_CI": "1", "LANG": "en_US.UTF-8",
+                "OARBANK_CI_CACHE": cache, "OARBANK_CI_MIRRORS": self.shared.get("data:mirrors") or ""}
 
-    def _run(self, script: str, env: dict, log: Path, timeout_s: float) -> StepResult:
+    def _run(self, script: str, env: dict, log: Path, timeout_s: float, stdin: str | None = None) -> StepResult:
         start = time.time()
-        wrapped = f"exec >>{shlex.quote(str(log))} 2>&1\n{script}"
-        try:
-            r = self.broker._call({"op": "host_session.run", "argv": ["/bin/bash", "-c", wrapped], "cwd": ".",
-                                   "env": {**self.env_base(), **env}, "timeout_s": timeout_s}, timeout_s + 120)
-        except self.broker.BrokerError as e:
-            raise InfraError(f"ci/host_session_{e.code}", e.detail) from None
-        if r.get("timed_out"):
+        rel = os.path.relpath(log, self.workdir)
+        wrapped = f'export OARBANK_CI_SRC="$PWD/src"\nexec >>{shlex.quote(rel)} 2>&1\n{script}'
+        r = self._call(["/bin/bash", "-c", wrapped], {**self.env_base(), **env}, timeout_s, stdin)
+        if r.timed_out:
             return StepResult(None, time.time() - start)
-        return StepResult(int(r.get("exit_code", 1)), time.time() - start)
+        return StepResult(r.exit_code if r.exit_code is not None else 128 + (r.signal or 9), time.time() - start)
 
     def checkout(self, env: dict, log: Path, timeout_s: float = 900) -> StepResult:
         return self._run(CHECKOUT_SCRIPT, env, log, timeout_s)
 
-    def run(self, script: str, env: dict, log: Path, timeout_s: float) -> StepResult:
-        return self._run(script, env, log, timeout_s)
+    def run(self, script: str, env: dict, log: Path, timeout_s: float, stdin: str | None = None) -> StepResult:
+        return self._run(script, env, log, timeout_s, stdin)
 
     def cleanup(self):
-        pass
+        pass                                                  # the helper kills the account's processes, wipes home
 
 
 SIMULATOR_SETUP = r'''
@@ -287,11 +309,12 @@ for v in d:
     if n.startswith("oarci-") and str(v.get("status","")).lower() in ("stopped","shutdown","off"): print(n)
 ' 2>/dev/null | while read -r old; do [ "$old" = "$name" ] || lume delete "$old" --force ${st[@]+"${st[@]}"} >/dev/null 2>&1 || true; done
 lume clone "$OARBANK_CI_VM_IMAGE" "$name" ${OARBANK_CI_VM_STORAGE:+--source-storage "$OARBANK_CI_VM_STORAGE" --dest-storage "$OARBANK_CI_VM_STORAGE"}
-cleanup() { lume stop "$name" ${st[@]+"${st[@]}"} >/dev/null 2>&1 || true; lume delete "$name" --force ${st[@]+"${st[@]}"} >/dev/null 2>&1 || true; }
+cleanup() { rm -f "${OARBANK_CI_VM_KEY:-}"; lume stop "$name" ${st[@]+"${st[@]}"} >/dev/null 2>&1 || true; lume delete "$name" --force ${st[@]+"${st[@]}"} >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 lume run "$name" --no-display ${st[@]+"${st[@]}"} >/dev/null 2>&1 &
 for i in $(seq 1 120); do ip="$(lume get "$name" -f json ${st[@]+"${st[@]}"} 2>/dev/null | /usr/bin/python3 -c 'import json,sys; d=json.load(sys.stdin); d=d[0] if isinstance(d,list) else d; print(d.get("ipAddress") or "")' 2>/dev/null || true)"; [ -n "$ip" ] && nc -z "$ip" 22 2>/dev/null && break; sleep 2; done
 [ -n "${ip:-}" ] || { echo "the VM did not come up"; exit 75; }
+OARBANK_CI_VM_KEY="$(mktemp)"; chmod 600 "$OARBANK_CI_VM_KEY"; cat > "$OARBANK_CI_VM_KEY"   # the key arrives on stdin
 ssh_opts=(-i "$OARBANK_CI_VM_KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes)
 rsync -a -e "ssh ${ssh_opts[*]}" "$OARBANK_CI_SRC/" "$OARBANK_CI_VM_USER@$ip:src/"
 ssh "${ssh_opts[@]}" "$OARBANK_CI_VM_USER@$ip" "cd src && OARBANK_CI_SRC=\$HOME/src bash -s" < "$OARBANK_CI_VM_SCRIPT"

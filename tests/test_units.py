@@ -191,7 +191,7 @@ exit 0
 """,
         "nc": "#!/bin/sh\nexit 0\n",
         "rsync": f"#!/bin/sh\necho \"rsync $*\" >> {calls}\n",
-        "ssh": f"#!/bin/bash\necho \"ssh ${{@: -2:1}}\" >> {calls}\nbash -s\n",
+        "ssh": f"#!/bin/bash\necho \"ssh ${{@: -2:1}} key=$(cat \"$2\")\" >> {calls}\nbash -s\n",
     }
     for name, body in fakes.items():
         (bin_ / name).write_text(body)
@@ -199,14 +199,14 @@ exit 0
     job = tmp_path / "job.sh"
     job.write_text("echo running in vm; exit 3\n")
     env = {"PATH": f"{bin_}:/usr/bin:/bin", "OARBANK_CI_JOB_ID": "j1", "OARBANK_CI_VM_IMAGE": "golden",
-           "OARBANK_CI_VM_USER": "admin", "OARBANK_CI_VM_KEY": "/dev/null", "OARBANK_CI_VM_SCRIPT": str(job),
+           "OARBANK_CI_VM_USER": "admin", "OARBANK_CI_VM_SCRIPT": str(job),
            "OARBANK_CI_SRC": str(tmp_path)}
-    r = subprocess.run(["/bin/bash", "-c", VM_RUN], env=env, capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["/bin/bash", "-c", VM_RUN], env=env, input="KEY\n", capture_output=True, text=True, timeout=60)
     log = calls.read_text()
     assert r.returncode == 3 and "running in vm" in r.stdout, (r.stdout, r.stderr)
     assert "lume delete oarci-old --force" in log            # stopped leftover swept
     assert "lume delete oarci-live" not in log and "lume delete golden" not in log
-    assert "lume clone golden oarci-j1" in log and "ssh admin@192.0.2.10" in log
+    assert "lume clone golden oarci-j1" in log and "ssh admin@192.0.2.10 key=KEY" in log
     assert log.rstrip().splitlines()[-1] == "lume delete oarci-j1 --force"
 
 
@@ -230,3 +230,40 @@ def test_quiet_config_limits():
         config.parse(base + 'lane = "linux"\ntimeout = "40m"\n')
     with pytest.raises(config.ConfigError, match="quiet: only for lanes"):
         config.parse(base + 'lane = "vm"\ntimeout = "5m"\n')
+
+
+def test_host_session_executor_against_a_fake_broker(tmp_path, monkeypatch):
+    """The macos executor: shares the caches once, runs bash in the work dir with the job's env and stdin, maps
+    timeouts and node refusals (requeue) the way the runner expects."""
+    import pytest
+    from oarbank_sdk import broker
+    from oarbank_ci import executors
+
+    calls = []
+
+    def fake_run(argv, cwd=".", env=None, timeout_s=3600, stdin=None, share=None, on_output=None):
+        calls.append({"argv": argv, "cwd": cwd, "env": env, "stdin": stdin, "share": share})
+        if env.get("MODE") == "refuse":
+            raise broker.BrokerError("host_session_unavailable", "busy")
+        return broker.SessionResult(exit_code=None if env.get("MODE") == "slow" else 3,
+                                    timed_out=env.get("MODE") == "slow",
+                                    shared={"data:cache": "/d/cache", "data:mirrors": "/d/mirrors"})
+
+    monkeypatch.setattr(broker, "available", lambda: True)
+    monkeypatch.setattr(broker, "status", lambda timeout_s=30: {"host_session": {"available": True, "pool": "oarbank-ci"}})
+    monkeypatch.setattr(broker, "host_session_run", fake_run)
+    ex = executors.HostSessionExecutor(tmp_path, tmp_path / "data")
+    (tmp_path / "logs").mkdir()
+    r = ex.run("echo hi", {"MODE": "ok"}, tmp_path / "logs" / "job.log", 60, stdin="k")
+    assert r.exit_code == 3
+    first, job = calls[0], calls[1]
+    assert first["argv"] == ["/usr/bin/true"] and first["share"] == ["data:cache", "data:mirrors"]
+    assert job["cwd"] == "." and job["stdin"] == "k" and job["env"]["OARBANK_CI_CACHE"] == "/d/cache"
+    assert "exec >>logs/job.log" in job["argv"][2] and 'OARBANK_CI_SRC="$PWD/src"' in job["argv"][2]
+    assert ex.run("x", {"MODE": "slow"}, tmp_path / "logs" / "job.log", 1).exit_code is None
+    assert len([c for c in calls if c["argv"] == ["/usr/bin/true"]]) == 1          # shared once
+    with pytest.raises(executors.InfraError, match="no free host-session slot"):
+        ex.run("x", {"MODE": "refuse"}, tmp_path / "logs" / "job.log", 1)
+    monkeypatch.setattr(broker, "status", lambda timeout_s=30: {"host_session": {"available": False, "reason": "not assigned"}})
+    with pytest.raises(executors.InfraError, match="not assigned"):
+        executors.HostSessionExecutor(tmp_path, tmp_path / "data")

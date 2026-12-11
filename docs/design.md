@@ -150,7 +150,8 @@ commit, and public repositories use containers and VMs only.
 - **Linux images** are `linux/arm64` only for now.
 - Per-job **secrets** (deploy keys, signing identities) are deliberately not offered to per-commit jobs. A release
   flow that a person starts is a separate design.
-- The `macos` and `vm` lanes need Oarbank core host sessions.
+- GUI-dependent work in host sessions (UI tests, screen capture, and possibly Virtualization.framework VMs) is
+  unverified: a pooled account is never logged in.
 
 ## Code map
 
