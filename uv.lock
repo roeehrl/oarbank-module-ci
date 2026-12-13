@@ -192,7 +192,7 @@ wheels = [
 
 [[package]]
 name = "oarbank-ci"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
 
 [package.optional-dependencies]
@@ -203,15 +203,15 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "oarbank-sdk", marker = "extra == 'dev'", git = "https://github.com/roeehrl/oarbank-sdk?tag=v1.8.0" },
+    { name = "oarbank-sdk", marker = "extra == 'dev'", git = "https://github.com/roeehrl/oarbank-sdk?tag=v1.9.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
 ]
 provides-extras = ["dev"]
 
 [[package]]
 name = "oarbank-sdk"
-version = "1.8.0"
-source = { git = "https://github.com/roeehrl/oarbank-sdk?tag=v1.8.0#5cf8bfb8056016a619bdd9ae2e1728678bf920c7" }
+version = "1.9.0"
+source = { git = "https://github.com/roeehrl/oarbank-sdk?tag=v1.9.0#f52cfca07ea4ef5fd8431fc3c6581c151201591b" }
 dependencies = [
     { name = "jinja2" },
     { name = "jsonschema" },

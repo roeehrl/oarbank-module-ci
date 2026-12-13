@@ -14,7 +14,7 @@ dev = ["pytest>=8", "oarbank-sdk"]
 oarbank-ci-setup = "oarbank_ci.setup:main"
 
 [tool.uv.sources]
-oarbank-sdk = { git = "https://github.com/roeehrl/oarbank-sdk", tag = "v1.8.0" }
+oarbank-sdk = { git = "https://github.com/roeehrl/oarbank-sdk", tag = "v1.9.0" }
 
 [build-system]
 requires = ["hatchling>=1.25"]
