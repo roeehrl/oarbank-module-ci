@@ -16,6 +16,7 @@ jobs:
         run: |
           v="${GITHUB_REF_NAME#v}"
           grep -q "^version = \"$v\"" oarbank-module.toml || { echo "tag $GITHUB_REF_NAME does not match the manifest version"; exit 1; }
+          mkdir -p dist
           uv run oarbank-sdk bundle build . -o "dist/ci-$v.mfb" | tee dist/digest.txt
           uv run oarbank-sdk bundle verify "dist/ci-$v.mfb"
       - name: Image digests
