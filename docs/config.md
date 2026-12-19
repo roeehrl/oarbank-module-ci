@@ -32,8 +32,8 @@ never guesses what you meant.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `version` | integer | (required) | `1` |
-| `branches` | list of globs | `[]` | Branches whose pushes run CI. Empty: no push runs (pull requests still do). |
-| `pull_requests` | boolean | `true` | Whether open pull requests run CI. In public repositories, see [security.md](security.md). |
+| `branches` | list of globs | `[]` | Branches whose pushes run CI. Empty: no push runs (pull requests still do). For a git source, the default branch always runs, and the source's own `branches` setting takes precedence. |
+| `pull_requests` | boolean | `true` | Whether open pull requests run CI. In public repositories, see [security.md](security.md). Ignored for git sources (no pull requests). |
 | `profiles` | list of names | `[]` | Profiles for every job; a job's own `profiles` come after these. |
 | `env` | table | `{}` | Variables for every job. Names are `UPPER_CASE`; `OARBANK_*`, `PATH`, `HOME` and `GITHUB_TOKEN` are reserved. |
 | `[[job]]` | array of tables | (at least one) | Up to 64 jobs. |
@@ -140,9 +140,13 @@ Set with `oarbank settings set <key> <value> --module ci`, or on the module's **
 | `vm_image` | `oarbank-ci-macos` | The Lume image the `vm` lane clones. |
 | `vm_user` | `admin` | The account in that image jobs run as. |
 | `github_api`, `github_git` | github.com | For GitHub Enterprise Server: `https://ghe.example.com/api/v3` and `https://ghe.example.com`. |
+| `git_sources` | `[]` | Repositories on any git server, built without GitHub: `[{"name", "url", "branches", "poll_s"}]`. See [git-sources.md](git-sources.md). |
+| `git_resolve_on` | `linux` | Where git sources' new commits are looked up: `linux` (a container) or `macos` (a host session). |
+| `git_known_hosts` | `""` | `known_hosts` lines for git servers reached over SSH. Empty: a server's key is accepted on first use (not checked). |
 
-Module secrets (`oarbank secret set ci <name>`): `github_app_key` (the App's private key) and `vm_ssh_key` (the key that
-logs in to the golden VM image).
+Module secrets (`oarbank secret set ci <name>`): `github_app_key` (the App's private key), `git_credentials` (git
+sources: `none`, an SSH private key, or `https://USER:TOKEN@host` lines) and `vm_ssh_key` (the key that logs in to the
+golden VM image).
 
 ### Images
 

@@ -3,12 +3,113 @@
  "title": "oarbank-ci result",
  "type": "object",
  "properties": {
-  "selftest": {"type": "boolean"},
-  "digest": {"type": "string"},
-  "conclusion": {"enum": ["success", "failure", "cancelled", "timed_out", "neutral", "skipped", "action_required"]},
-  "seconds": {"type": "number", "minimum": 0},
-  "node": {"type": "string", "maxLength": 128},
-  "exit_code": {"type": ["integer", "null"]},
-  "annotations": {"type": "integer", "minimum": 0}
+  "selftest": {
+   "type": "boolean"
+  },
+  "digest": {
+   "type": "string"
+  },
+  "conclusion": {
+   "enum": [
+    "success",
+    "failure",
+    "cancelled",
+    "timed_out",
+    "neutral",
+    "skipped",
+    "action_required"
+   ]
+  },
+  "seconds": {
+   "type": "number",
+   "minimum": 0
+  },
+  "node": {
+   "type": "string",
+   "maxLength": 128
+  },
+  "exit_code": {
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "annotations": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "log_tail": {
+   "type": "string",
+   "maxLength": 16384,
+   "description": "Git sources: the log's last lines"
+  },
+  "resolve": {
+   "type": "boolean"
+  },
+  "source": {
+   "type": "string",
+   "maxLength": 64
+  },
+  "error": {
+   "type": "string",
+   "maxLength": 2000
+  },
+  "default_branch": {
+   "type": "string",
+   "maxLength": 255
+  },
+  "branches": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "string",
+    "pattern": "^[0-9a-f]{40}$"
+   }
+  },
+  "patterns": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "schedules": {
+   "type": "array",
+   "maxItems": 32
+  },
+  "heads": {
+   "type": "array",
+   "maxItems": 10,
+   "items": {
+    "type": "object",
+    "required": [
+     "ref",
+     "sha",
+     "event",
+     "jobs"
+    ],
+    "properties": {
+     "ref": {
+      "type": "string"
+     },
+     "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+     },
+     "event": {
+      "enum": [
+       "push",
+       "manual"
+      ]
+     },
+     "jobs": {
+      "type": "array",
+      "maxItems": 64
+     },
+     "config_error": {
+      "type": "string",
+      "maxLength": 1000
+     }
+    }
+   }
+  }
  }
 }

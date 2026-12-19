@@ -1,5 +1,6 @@
 {
-  "settings": {"github_app_id": "123456", "repos": ["example/app"]},
+  "settings": {"github_app_id": "123456", "repos": ["example/app"],
+               "git_sources": [{"name": "lib", "url": "https://git.example.com/me/lib.git"}]},
   "workload_reports": [
     {"t": "head", "repo": "example/app", "sha": "0123456789abcdef0123456789abcdef01234567", "event": "push",
      "ref": "main", "pr": null, "private": true, "installation": 1, "head_repo": "example/app", "nonce": "",
@@ -14,6 +15,7 @@
     {"verb": "start"}, {"verb": "stop"}, {"verb": "resume"},
     {"verb": "rerun", "params": {"head": "0123456789abcdef0123456789abcdef"}},
     {"verb": "approve", "params": {"head": "0123456789abcdef0123456789abcdef"}},
+    {"verb": "run", "params": {"source": "lib", "ref": "main"}},
     {"verb": "cancel", "params": {"head": "0123456789abcdef0123456789abcdef"}}
   ]
 }

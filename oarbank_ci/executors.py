@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .gitsource import GIT_AUTH
 
 NETWORK_REFUSALS = {
     "network_not_granted": "the module's open-network grant for containers is not approved (oarbank module approve)",
@@ -41,12 +42,12 @@ class StepResult:
     seconds: float
 
 
-CHECKOUT_SCRIPT = r'''
-set -euo pipefail
-url="${OARBANK_CI_GIT_BASE:-https://github.com}/${OARBANK_CI_REPO}.git"
-m="${OARBANK_CI_MIRRORS}/$(printf '%s' "$OARBANK_CI_REPO" | tr '/' '_').git"
-# The token goes to git through its environment config (not argv, which other accounts can see) and only for the
-# git server's URL; it is not written into the checkout.
+CHECKOUT_SCRIPT = "set -euo pipefail\n" + GIT_AUTH + r'''
+# GitHub: the repository under OARBANK_CI_GIT_BASE. A git source: its own URL (OARBANK_CI_GIT_URL).
+url="${OARBANK_CI_GIT_URL:-${OARBANK_CI_GIT_BASE:-https://github.com}/${OARBANK_CI_REPO}.git}"
+m="${OARBANK_CI_MIRRORS}/${OARBANK_CI_MIRROR:-$(printf '%s' "$OARBANK_CI_REPO" | tr '/' '_')}.git"
+# The GitHub token goes to git through its environment config (not argv, which other accounts can see) and only for
+# the git server's URL; it is not written into the checkout.
 if [ -n "${OARBANK_CI_GIT_TOKEN:-}" ]; then
   export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${OARBANK_CI_GIT_BASE:-https://github.com}/.extraheader"
   export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$OARBANK_CI_GIT_TOKEN" | base64 | tr -d '\n')"
@@ -55,8 +56,10 @@ unset OARBANK_CI_GIT_TOKEN
 mkdir -p "$OARBANK_CI_MIRRORS"
 [ -d "$m" ] || git init -q --bare "$m"
 for i in 1 2 3; do
+  # Every branch, then the commit itself unless a branch brought it (some servers refuse fetching by commit id).
   if git -C "$m" fetch -q --prune --no-tags "$url" '+refs/heads/*:refs/heads/*' \
-     && git -C "$m" fetch -q --no-tags "$url" "$OARBANK_CI_SHA"; then break; fi
+     && { git -C "$m" cat-file -e "${OARBANK_CI_SHA}^{commit}" 2>/dev/null \
+          || git -C "$m" fetch -q --no-tags "$url" "$OARBANK_CI_SHA"; }; then break; fi
   [ "$i" = 3 ] && exit 75
   sleep $((i * 5))
 done

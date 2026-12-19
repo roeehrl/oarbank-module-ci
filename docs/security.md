@@ -28,6 +28,11 @@ attempt gets a fresh home, and every process of the account is ended afterwards.
 and anything the OS lets any local user read, are visible to the job, so give host sessions only to Macs and
 repositories you trust.
 
+**Git sources** (the setting `git_sources`, no GitHub) are repositories you added yourself, so they are trusted like
+private repositories: everyone who can push to a branch they build can run code on your nodes, including in a `macos`
+host session. There are no pull requests and no approval step. Add only repositories whose committers you trust, or
+limit each source's `branches` to the ones only trusted people can push to.
+
 If you would rather not run outside contributions on your machines at all, keep `public_trust = "approval"` and run
 fork pull requests on GitHub's hosted runners (free for public repositories) with a small workflow, and let your
 fleet run the trusted pushes.
@@ -56,6 +61,7 @@ fleet run the trusted pushes.
 | The GitHub App's private key | An Oarbank module secret: encrypted on the coordinator, delivered only to the watcher and the runner stages, never shown again | The watcher (polling, creating checks) and the runner (minting tokens) |
 | Installation tokens | Minted per job, valid one hour, limited to the job's repository and to `checks: write` (reporting) or `contents: read` (checkout) | The runner process, not the job |
 | `vm_ssh_key` | An Oarbank module secret, for the `vm` lane | The runner, to reach the throwaway VM |
+| `git_credentials` | An Oarbank module secret, delivered only to the git stages (`git_*`) | The checkout and resolve steps, through a private temporary file. It reaches them base64-encoded in the environment, never in argv. Each step unsets the variable before running git, and the runner redacts the value (and each token in it) from logs. The job's own commands never get it. |
 
 The App itself has only checks write and read access to contents, pull requests, issues and metadata. It cannot push,
 merge, change settings or read other repositories' secrets. Revoke it at any time from its GitHub page; rotate its key

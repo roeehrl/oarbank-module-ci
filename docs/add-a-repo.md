@@ -11,6 +11,10 @@ Three steps, once the module is set up ([setup.md](setup.md)):
 
 That's all: no runner to register, no workflow YAML, no secrets to copy into the repository.
 
+**Not on GitHub?** Commit the same `.oarbank/ci.toml` to the default branch, then add the repository to the setting
+`git_sources` ([git-sources.md](git-sources.md)). Everything on this page applies except pull requests and checks:
+results show in the Oarbank console.
+
 ## Writing the file
 
 Start from what you run locally before you push. Each `[[job]]` becomes one check. Keep jobs independent: they may
@@ -178,4 +182,4 @@ the checks but cannot require them.
 ## Removing a repository
 
 Delete `.oarbank/ci.toml` (no new checks are created from then on), or remove the repository from the App's
-installation, or from the `repos` setting.
+installation, or from the `repos` setting. A git source: remove it from `git_sources`. Its schedules stop with it.

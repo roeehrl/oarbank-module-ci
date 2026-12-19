@@ -1,6 +1,8 @@
-# oarbank-ci: self-hosted CI for GitHub repositories, run on the machines you own.
+# oarbank-ci: self-hosted CI for git repositories, run on the machines you own.
 #
-# A GitHub App reports every job as a check run. The `watcher` workload polls GitHub; the coordinator side plans one
+# Two ways in. GitHub repositories: a GitHub App reports every job as a check run. Any other git server (or GitHub
+# without the App): the setting git_sources; small resolve jobs find new commits and results stay in Oarbank.
+# For GitHub: The `watcher` workload polls GitHub; the coordinator side plans one
 # campaign per commit; runners check the commit out and run the repo's jobs in a fresh container (lane linux), as a
 # dedicated local account on a Mac (lane macos, needs Oarbank core host sessions) or in a throwaway macOS VM (lane vm).
 # Jobs are defined in each repo's .oarbank/ci.toml. See README.md and docs/.
@@ -8,13 +10,13 @@ manifest = 1
 
 [module]
 id = "dev.codonic.ci"
-version = "0.2.0"
+version = "0.3.0"
 compat = "ci1"
 publisher = "Codonic"
 license = "Apache-2.0"
 codeowners = ["roeehrl"]
 stability = "experimental"
-description = "Self-hosted CI for GitHub repositories, with results as GitHub checks"
+description = "Self-hosted CI for git repositories: GitHub (results as checks) or any git server"
 
 [requires]
 core = ">=2.12,<3"
@@ -27,7 +29,7 @@ ui_contract = ">=1.2,<2"
 [coordinator]
 exec = ["python", "-I", "{bundle}/bin/coordinator.py"]
 runtime = { kind = "python" }
-capabilities = ["result.merge", "campaign.tick", "workload.report", "op.plan", "op.apply"]
+capabilities = ["result.merge", "campaign.tick", "campaign.tick.results", "workload.report", "op.plan", "op.apply"]
 permissions = ["store:read:self", "settings:read:self"]
 campaign_effects = ["jobs.enqueue", "jobs.cancel", "campaigns.create", "campaigns.update", "campaigns.cancel",
                     "store.write", "store.delete"]
@@ -94,6 +96,71 @@ exclusive = "timing"
 retry = { max_attempts = 3 }
 requires = { resources = { cpu = 4, mem_gb = 8 }, pools = { host_session = 1 }, platforms = ["darwin-arm64", "darwin-amd64"] }
 
+# Git sources (no GitHub): the same lanes on stages that need the secret git_credentials instead of the GitHub key
+# (a job waits until every secret its stage lists is set; set git_credentials to "none" for public repositories).
+# The resolve stages list a source's branches and read .oarbank/ci.toml at new commits: from a build container
+# (git_resolve) or, on a fleet without a container runtime, from a host session (git_resolve_mac; setting
+# git_resolve_on = "macos").
+[[stages]]
+name = "git_resolve"
+determinism = "none"
+secrets = ["git_credentials"]
+timeout_s = 900
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 1, mem_gb = 0.5 }, pools = { containers = 1 } }
+
+[[stages]]
+name = "git_resolve_mac"
+determinism = "none"
+secrets = ["git_credentials"]
+timeout_s = 900
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 1, mem_gb = 0.5 }, pools = { host_session = 1 }, platforms = ["darwin-arm64", "darwin-amd64"] }
+
+[[stages]]
+name = "git_linux"
+determinism = "none"
+secrets = ["git_credentials"]
+timeout_s = 23400
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 4, mem_gb = 6 }, pools = { containers = 1 } }
+
+[[stages]]
+name = "git_macos"
+determinism = "none"
+secrets = ["git_credentials"]
+timeout_s = 23400
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 4, mem_gb = 8 }, pools = { host_session = 1 }, platforms = ["darwin-arm64", "darwin-amd64"] }
+
+[[stages]]
+name = "git_vm"
+determinism = "none"
+secrets = ["git_credentials", "vm_ssh_key"]
+timeout_s = 23400
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 4, mem_gb = 10 }, pools = { host_session = 1 }, platforms = ["darwin-arm64"] }
+
+[[stages]]
+name = "git_linux_quiet"
+determinism = "none"
+secrets = ["git_credentials"]
+timeout_s = 1800
+run_to_completion = true
+exclusive = "timing"
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 4, mem_gb = 6 }, pools = { containers = 1 } }
+
+[[stages]]
+name = "git_macos_quiet"
+determinism = "none"
+secrets = ["git_credentials"]
+timeout_s = 1800
+run_to_completion = true
+exclusive = "timing"
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 4, mem_gb = 8 }, pools = { host_session = 1 }, platforms = ["darwin-arm64", "darwin-amd64"] }
+
 [[workloads]]
 name = "watcher"
 exec = ["python", "-I", "{bundle}/node/watcher.py"]
@@ -111,6 +178,10 @@ reports = true
 [[secrets]]
 name = "github_app_key"
 description = "Private key (PEM) of your GitHub App; oarbank-ci-setup creates the App and prints how to set it"
+
+[[secrets]]
+name = "git_credentials"
+description = "Git sources only: none, an SSH private key, or https://USER:TOKEN@host lines (git credential-store format)"
 
 [[secrets]]
 name = "vm_ssh_key"
@@ -202,6 +273,14 @@ title = "Approve for this fleet"
 tier = "T1"
 target = "none"
 params_schema = "schemas/head.json"
+effects = ["store.write"]
+
+[[operations]]
+verb = "run"
+title = "Run now"
+tier = "T1"
+target = "none"
+params_schema = "schemas/run.json"
 effects = ["store.write"]
 
 [[operations]]

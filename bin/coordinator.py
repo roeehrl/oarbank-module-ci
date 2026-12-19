@@ -9,8 +9,8 @@ from oarbank_sdk.server import Module  # noqa: E402
 
 from oarbank_ci import MODULE_ID, VERSION, planner, selftest  # noqa: E402
 
-SETTING_KEYS = ("lanes", "quiet_cpu")
-module = Module(MODULE_ID, VERSION)
+SETTING_KEYS = ("lanes", "quiet_cpu", "git_sources", "git_resolve_on")
+module = Module(MODULE_ID, VERSION, features=("campaign.tick.results",))   # resolve jobs: tick reads their payload
 
 
 def _settings(ctx, campaign: dict | None = None) -> dict:
@@ -29,7 +29,7 @@ def params_check(p: mp.ParamsCheckParams, ctx) -> mp.ParamsCheckResult:
     # Campaigns are created by the module itself; by hand, only the self-test can be started.
     if p.params not in ({}, {"selftest": True}):
         return mp.ParamsCheckResult(ok=False, errors=[mp.Issue(
-            path="/", message="CI campaigns start from GitHub; by hand, only {\"selftest\": true}", code="ci/params")])
+            path="/", message="CI campaigns start from GitHub or a git source (Run now); by hand, only {\"selftest\": true}", code="ci/params")])
     return mp.ParamsCheckResult(ok=True, normalized_params={"selftest": True})
 
 

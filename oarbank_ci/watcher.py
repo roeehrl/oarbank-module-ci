@@ -1,4 +1,5 @@
 """The watcher: the module's one workload (`seat = "fleet"`). It polls GitHub and tells the coordinator what to run.
+Git sources (the setting git_sources) do not use it: see gitsource.py.
 
 Every `poll_s` seconds, for each repository the GitHub App is installed on:
 1. Read `.oarbank/ci.toml` on the default branch. A repository without one is not built.
@@ -336,8 +337,9 @@ def run() -> int:
         st.set(True, "starting")
     else:
         # Not broken, just not set up yet: stay up and say so. The agent restarts the workload when settings change.
-        wl.error("Set the module secret github_app_key and the setting github_app_id (see docs/setup.md)")
-        st.set(True, "not configured: set the secret github_app_key and the setting github_app_id")
+        # Git sources need no watcher (the coordinator's resolve jobs find their commits), so this is fine on its own.
+        wl.log("GitHub is not set up (secret github_app_key, setting github_app_id); git sources run without it")
+        st.set(True, "GitHub not configured (git sources, if any, run without the watcher)")
     backoff, next_poll, was_paused = settings.poll_s, 0.0, False
     while not ctl.stop:
         if ctl.pause != was_paused:

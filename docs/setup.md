@@ -2,6 +2,9 @@
 
 From nothing to a green check on GitHub. Plan on about ten minutes once Oarbank is running.
 
+Not on GitHub, or don't want a GitHub App? Do steps 1, 4 and 6 here, then follow
+[git-sources.md](git-sources.md) instead of steps 2, 3, 5 and 7.
+
 ## What you need
 
 - **An Oarbank fleet**: a coordinator and at least one node, core 2.12 or later.
@@ -21,9 +24,9 @@ Download `ci-<version>.mfb` from the [releases](https://github.com/roeehrl/oarba
 the `oarbank` CLI reaches your coordinator:
 
 ```bash
-oarbank module install ci-0.2.0.mfb       # verifies the bundle; enables nothing
-oarbank module approve ci@0.2.0           # previews and approves its grants (below)
-oarbank module enable ci@0.2.0
+oarbank module install ci-0.3.0.mfb       # verifies the bundle; enables nothing
+oarbank module approve ci@0.3.0           # previews and approves its grants (below)
+oarbank module enable ci@0.3.0
 ```
 
 The grants you approve:
@@ -107,7 +110,7 @@ oarbank settings set repos my-org/app,my-org/lib --module ci
 ## 6. Start it
 
 ```bash
-oarbank op run mod.ci.start          # or the console: Modules → ci → Start CI
+oarbank op mod.ci.start          # or the console: Modules → ci → Start CI
 ```
 
 The watcher (an Oarbank workload, one instance for the fleet) starts polling. Its health is on the module page:

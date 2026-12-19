@@ -4,7 +4,7 @@
  "body": [
   {
    "type": "text",
-   "text": "Every commit the `watcher` workload sees on GitHub becomes one campaign with one job per CI job in the repository's `.oarbank/ci.toml`. Each job's result appears on GitHub as a check run. Start CI once with **Start CI**; set the module secret `github_app_key` and the setting `github_app_id` first (docs/setup.md)."
+   "text": "Two ways in. **GitHub**: every commit the `watcher` workload sees becomes one campaign with one job per CI job in the repository's `.oarbank/ci.toml`, and each result appears on GitHub as a check run (set the secret `github_app_key` and the setting `github_app_id`). **Any git server**: list repositories in the setting `git_sources` and set the secret `git_credentials` (`none` for public ones); small resolve jobs find new commits and results stay here. Start CI once with **Start CI** (docs/setup.md, docs/git-sources.md)."
   },
   {
    "type": "columns",
@@ -105,6 +105,50 @@
        "op": "self.cancel",
        "params": {
         "head": "$row._key"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "title": "Git sources",
+   "children": [
+    {
+     "type": "table",
+     "source": {
+      "query": "store",
+      "params": {
+       "collection": "sources"
+      },
+      "order_by": "name",
+      "limit": 100
+     },
+     "columns": [
+      {
+       "key": "name",
+       "type": "code"
+      },
+      {
+       "key": "default_branch",
+       "label": "default branch"
+      },
+      {
+       "key": "last_ok",
+       "label": "last look",
+       "type": "relative_time"
+      },
+      {
+       "key": "last_error",
+       "label": "last error"
+      }
+     ],
+     "row_actions": [
+      {
+       "op": "self.run",
+       "params": {
+        "source": "$row._key"
        }
       }
      ]

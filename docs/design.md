@@ -26,7 +26,7 @@ make Oarbank the CI engine instead:
 | Placement | GitHub hands a job to any runner with the right labels; it cannot see that a machine is busy or has someone at it | Oarbank places each job by lane, cores, memory and the machine's protection rules, and moves it when a node goes away |
 | Inbound | Runner long-polls GitHub (fine) but needs an App with repository administration to mint registration tokens | Read-only polling with conditional requests |
 | Config | Workflow YAML and Marketplace actions | A short TOML file and profiles; no Marketplace actions |
-| Lock-in | GitHub Actions' runner and its forced updates | The GitHub REST API only; another forge could be added |
+| Lock-in | GitHub Actions' runner and its forced updates | The GitHub REST API for checks, or no GitHub at all (git sources: any git server) |
 
 The cost is building the GitHub glue (polling, check runs, comment commands) and giving up Marketplace actions.
 
@@ -96,6 +96,30 @@ For each job, on whichever node Oarbank placed it:
 5. If the node itself fails (no container runtime, the VM did not boot), it exits with Oarbank's "transient" code: the
    check goes back to `queued` and Oarbank runs the job elsewhere.
 
+### Git sources (no GitHub)
+
+The same pipeline, with a different way in and nowhere to report back to. The watcher can't do this part: a workload
+reaches only the module's network allowlist (GitHub) and gets no container broker, so it can't reach an arbitrary git
+server. The coordinator therefore finds new commits with jobs:
+
+1. The control campaign's tick sees a source that is due (`poll_s`) or has a **Run now** request. It creates one
+   resolve campaign with one small job on `git_resolve` (a container from the `base` image) or `git_resolve_mac` (a
+   host session). The job's spec carries the branches already known and the branch patterns learned from the default
+   branch's file. At most one resolve is open per source.
+2. The resolve job runs `git ls-remote --symref` and picks the branches that match and changed. It fetches each one
+   shallowly into a per-node mirror and reads `.oarbank/ci.toml` at that commit (at most ten branches per look). It
+   returns the heads to build, the known branches, and the default branch's patterns and schedules. A server it
+   can't read is a result with `error`, not an Oarbank failure, so the console can show why.
+3. The resolve campaign's tick (with `campaign.tick.results`, it sees the payload) writes those heads (state `new`),
+   the source's record and its schedules. Schedules the file no longer has are deleted. From there the control tick
+   plans the heads like GitHub heads, on the `git_*` stages.
+4. The runner does what it does for GitHub, without a reporter: it checks out through the same mirror code with the
+   source's URL and `git_credentials`, runs the job, and keeps the log's tail in the result.
+
+The git jobs need their own stages for one reason: a job waits until every secret its stage lists has a value. The
+GitHub stages list `github_app_key`, so a fleet without a GitHub App would wait forever. The `git_*` stages list
+`git_credentials` instead.
+
 ### Executors
 
 | Lane | Executor | Isolation |
@@ -150,6 +174,8 @@ commit, and public repositories use containers and VMs only.
 - **Linux images** are `linux/arm64` only for now.
 - Per-job **secrets** (deploy keys, signing identities) are deliberately not offered to per-commit jobs. A release
   flow that a person starts is a separate design.
+- **Git sources** have no pull requests, and each look for new commits is a small job in its own campaign, which shows
+  up in the console's history.
 - GUI-dependent work in host sessions (UI tests, screen capture, and possibly Virtualization.framework VMs) is
   unverified: a pooled account is never logged in.
 
@@ -165,4 +191,5 @@ commit, and public repositories use containers and VMs only.
 | `oarbank_ci/config.py`, `oarbank_ci/profiles.py`, `oarbank_ci/cron.py`, `oarbank_ci/policy.py` | The repo file, profiles, cron, trust |
 | `oarbank_ci/logs.py` | Log tails, redaction, annotations |
 | `oarbank_ci/setup.py` | `oarbank-ci-setup`, the GitHub App manifest flow |
-| `tests/` | Units, the whole flow against a fake GitHub, and the runner end to end with a local git origin |
+| `oarbank_ci/gitsource.py` | Git sources: the setting, credentials, the ls-remote and fetch scripts and their parsers |
+| `tests/` | Units, the whole flow against a fake GitHub, the runner end to end with a local git origin, and git sources (resolve against a real local git server, a job, the coordinator flow) |

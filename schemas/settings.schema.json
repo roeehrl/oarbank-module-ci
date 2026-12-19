@@ -47,6 +47,75 @@
         "scope": "fleet"
       }
     },
+    "git_sources": {
+      "type": "array",
+      "maxItems": 100,
+      "default": [],
+      "title": "Git sources",
+      "description": "Repositories on any git server (or GitHub without the App), built without GitHub. Results stay in Oarbank. Each: name, url, optional branches (patterns; default: what the default branch's .oarbank/ci.toml says, else the default branch) and poll_s (seconds between looks for new commits; 0: only Run now and schedules). Credentials: the secret git_credentials.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+          },
+          "url": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 1000
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "maxItems": 50
+          },
+          "poll_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400,
+            "default": 300
+          }
+        }
+      },
+      "x-oarbank": {
+        "scope": "fleet"
+      }
+    },
+    "git_known_hosts": {
+      "type": "string",
+      "maxLength": 20000,
+      "default": "",
+      "title": "Git SSH known hosts",
+      "description": "known_hosts lines for the git servers reached over SSH. Empty: a server's key is accepted on first use in each job (no check).",
+      "x-oarbank": {
+        "scope": "fleet",
+        "advanced": true
+      }
+    },
+    "git_resolve_on": {
+      "type": "string",
+      "enum": [
+        "linux",
+        "macos"
+      ],
+      "default": "linux",
+      "title": "Where to look for new commits",
+      "description": "linux: in a build container (needs a container runtime on some node); macos: in a host session on a Mac (for a fleet without containers).",
+      "x-oarbank": {
+        "scope": "fleet",
+        "advanced": true
+      }
+    },
     "poll_s": {
       "type": "integer",
       "minimum": 10,

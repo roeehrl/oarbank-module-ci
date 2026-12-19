@@ -17,6 +17,14 @@ Store collections:
 
 A public pull request nobody trusted yet is stored as state "waiting"; `/ci approve` (seen by the watcher) or the
 console's Approve (an operation here) turns it into "new".
+
+Git sources (the setting `git_sources`, no GitHub; see gitsource.py) take another way in:
+    control tick -> a source is due (poll_s) or has a "Run now" request -> one `resolve` campaign (`c_r_<hash>`) with
+        one job on stage git_resolve (a container) or git_resolve_mac (a host session)
+    resolve campaign --campaign.tick (with the job's result)--> a head (state "new") per changed branch, the source's
+        known branches, its schedules; then the control tick plans those heads like any other, on the git_* stages.
+    sources    one per git source: known branches, patterns, last poll, last error, the open resolve campaign
+    requests   one per distinct "Run now" (source, branch, jobs): state new -> resolving -> done or failed
 """
 from __future__ import annotations
 
@@ -27,7 +35,7 @@ from oarbank_sdk import effects as fx
 from oarbank_sdk import keys
 from oarbank_sdk import module_protocol as mp
 
-from . import COMPAT, MODULE_ID, cron, selftest
+from . import COMPAT, MODULE_ID, cron, gitsource, selftest
 from .config import LANES
 
 CONTROL = "c_ci"
@@ -40,6 +48,10 @@ DEFAULT_RESOURCES = {"linux": (4.0, 6.0), "macos": (4.0, 8.0), "vm": (4.0, 10.0)
 KEEP_DAYS = 30
 MAX_HEADS_PER_TICK = 50
 TERMINAL = {"done", "failed", "quarantined", "cancelled"}
+GIT_PREFIX = "git_"               # a git source's jobs run on git_linux, git_macos, ... (no GitHub secret needed)
+RESOLVE_STAGE = {"linux": "git_resolve", "macos": "git_resolve_mac"}
+RESOLVE_STALE_S = 1800            # a resolve campaign still open after this long no longer blocks the next poll
+MAX_RESOLVES_PER_TICK = 20
 
 
 def head_id(repo: str, event: str, where: str, sha: str, nonce: str = "") -> str:
@@ -146,12 +158,17 @@ def plan_head(hid: str, head: dict, settings: dict) -> list[mp.Effect]:
         # The watcher already failed the `config` check; nothing to run.
         return [fx.store_write("heads", hid, {**head, "state": "done", "campaign": None, "summary": "config error"})]
     items = []
+    source = head.get("source") or ""
     for name, lane, timeout_s, quiet, cpu, mem in head["jobs"]:
         stage = QUIET_STAGE.get(lane, LANE_STAGE[lane]) if quiet else LANE_STAGE[lane]
+        if source:
+            stage = GIT_PREFIX + stage
         spec = {"repo": head["repo"], "sha": head["sha"], "ref": head["ref"], "pr": head["pr"], "event": head["event"],
                 "job": name, "lane": lane, "private": head["private"], "installation": head["installation"],
                 "check_run_id": head["checks"].get(name), "head_repo": head.get("head_repo"),
                 "quiet": bool(quiet), "nonce": head.get("nonce", "")}
+        if source:
+            spec["source"] = source
         items.append(fx.job(job_key_for(head, name, stage), spec, stage=stage,
                             resources=resources_for(lane, cpu, mem, bool(quiet), settings),
                             timeout_s=int(timeout_s) + (300 if quiet else 600),   # room for checkout and teardown
@@ -184,10 +201,13 @@ def supersede(hid: str, head: dict, host) -> list[mp.Effect]:
     return effects
 
 
-def due_schedules(host, now: float) -> list[tuple[str, dict, mp.Effect]]:
+def due_schedules(host, now: float, settings: dict | None = None) -> list[tuple[str, dict, mp.Effect]]:
     out = []
+    sources = {s.name for s in gitsource.parse((settings or {}).get("git_sources"))[0]}
     for doc in host.store_query("schedules", limit=500):
         key = doc.get("_key")
+        if doc.get("source") and doc["source"] not in sources:
+            continue                                  # its git source was removed from the setting
         try:
             fire = cron.due(doc["expr"], doc.get("last_run"), now)
         except (KeyError, ValueError):
@@ -198,10 +218,146 @@ def due_schedules(host, now: float) -> list[tuple[str, dict, mp.Effect]]:
                 "private": doc["private"], "nonce": f"cron-{int(fire)}", "installation": doc["installation"],
                 "jobs": [[doc["job"], doc["lane"], doc["timeout_s"], doc["quiet"], 0, 0]], "checks": {},
                 "head_repo": doc["repo"], "config_error": ""}
+        if doc.get("source"):
+            head["source"] = doc["source"]
         hid = head_id(head["repo"], "schedule", where_of(head), head["sha"], head["nonce"])
         rest = {k: v for k, v in doc.items() if k != "_key"}
         out.append((hid, head, fx.store_write("schedules", key, {**rest, "last_run": fire})))
     return out
+
+
+# ---- git sources ------------------------------------------------------------------------------------------------------
+
+def _plain(doc: dict | None) -> dict:
+    return {k: v for k, v in (doc or {}).items() if k != "_key"}
+
+
+def resolve_job(source: str, nonce: str, payload: dict, stage: str, request: str = "") -> list[mp.Effect]:
+    """One resolve campaign with its one job."""
+    cid = "c_r_" + hashlib.sha256(f"{source}\0{nonce}".encode()).hexdigest()[:28]
+    key = keys.job_key(MODULE_ID, COMPAT, {"resolve": source, "nonce": nonce}, stage)
+    return [fx.campaign_create(cid, f"{source}: look for new commits"[:120], priority=PRIORITY["manual"],
+                               labels={"kind": "resolve", "source": source, "request": request}),
+            fx.jobs_enqueue(cid, [fx.job(key, payload, stage=stage, resources={"cpu": 1.0, "mem_gb": 0.5},
+                                         timeout_s=900, priority=PRIORITY["manual"], name=f"{source} resolve"[:120],
+                                         labels={"source": source, "resolve": "1"})])]
+
+
+def plan_resolves(host, settings: dict, now: float) -> list[mp.Effect]:
+    """Start a resolve job for each source that is due or has a Run now request, one open per source at a time."""
+    sources, _problems = gitsource.parse(settings.get("git_sources"))
+    if not sources:
+        return []
+    stage = RESOLVE_STAGE.get(str(settings.get("git_resolve_on") or "linux"), "git_resolve")
+    requests: dict[str, list] = {}
+    for r in host.store_query("requests", where={"state": "new"}, limit=100):
+        requests.setdefault(r.get("source", ""), []).append(r)
+    effects, started = [], 0
+    for src in sources:
+        if started >= MAX_RESOLVES_PER_TICK:
+            break
+        doc = _plain(host.store_get("sources", src.name)) or {"name": src.name}
+        if doc.get("resolving") and now - float(doc.get("resolving_since") or 0) < RESOLVE_STALE_S:
+            continue
+        base = {"resolve": True, "source": src.name, "known": doc.get("branches") or {},
+                "patterns": doc.get("patterns") or []}
+        reqs = sorted(requests.get(src.name, []), key=lambda r: r.get("at") or 0)
+        if reqs:
+            r = reqs[0]
+            rid = r.pop("_key")
+            nonce = r["nonce"]
+            effects += resolve_job(src.name, nonce, {**base, "manual": True, "want_ref": r.get("ref") or "",
+                                                     "jobs": r.get("jobs") or [], "nonce": nonce}, stage, rid)
+            effects.append(fx.store_write("requests", rid, {**r, "state": "resolving"}))
+        elif src.poll_s and now - float(doc.get("last_poll") or 0) >= src.poll_s:
+            nonce = f"poll-{int(now)}"
+            effects += resolve_job(src.name, nonce, {**base, "nonce": nonce}, stage)
+            doc["last_poll"] = now
+        else:
+            continue
+        started += 1
+        doc.update({"resolving": True, "resolving_since": now, "url": src.url})
+        effects.append(fx.store_write("sources", src.name, doc))
+    return effects
+
+
+def resolve_tick(p: mp.CampaignTickParams, host) -> mp.CampaignTickResult:
+    """A resolve campaign: when its job ended, turn its result into heads, known branches and schedules."""
+    jobs = p.jobs
+    if not jobs or any(j.state not in TERMINAL for j in jobs):
+        return mp.CampaignTickResult()
+    labels = p.campaign.get("labels") or {}
+    name, rid = str(labels.get("source") or ""), str(labels.get("request") or "")
+    effects = [fx.campaign_state(p.campaign["campaign_id"], "done")]
+    doc = _plain(host.store_get("sources", name)) or {"name": name}
+    doc.update({"resolving": False, "resolving_since": None})
+    j = jobs[0]
+    payload = (j.result.payload if j.result else None) or {}
+    req = _plain(host.store_get("requests", rid)) if rid else None
+    if j.state != "done" or not payload.get("resolve"):
+        why = (j.failure or {}).get("detail") or (j.failure or {}).get("reason") or j.state
+        error = f"the resolve job did not finish: {why}"[:500]
+    else:
+        error = str(payload.get("error") or "")[:500]
+    if error:
+        doc.update({"last_error": error, "last_error_at": p.now})
+        effects.append(fx.store_write("sources", name, doc))
+        if req:
+            effects.append(fx.store_write("requests", rid, {**req, "state": "failed", "detail": error}))
+        return mp.CampaignTickResult(effects=effects, message=error[:200])
+    planned = 0
+    for h in payload.get("heads") or []:
+        try:
+            ref, sha, event = str(h["ref"]), str(h["sha"]), str(h["event"])
+            jobs_ = [[str(n), lane, int(t), int(bool(q)), float(c or 0), float(m or 0)]
+                     for n, lane, t, q, c, m in h.get("jobs") or [] if lane in LANES]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if len(sha) != 40 or event not in ("push", "manual"):
+            continue
+        nonce = (req or {}).get("nonce", "") if event == "manual" else ""
+        head = {"repo": name, "source": name, "sha": sha, "event": event, "ref": ref, "pr": None, "private": True,
+                "nonce": nonce, "jobs": jobs_, "checks": {}, "installation": 0, "head_repo": name,
+                "config_error": str(h.get("config_error") or "")[:1000], "waiting": False}
+        hid = head_id(name, event, where_of(head), sha, nonce)
+        if host.store_get("heads", hid):
+            continue
+        effects.append(fx.store_write("heads", hid, {**head, "state": "new", "seen": p.now, "node": "",
+                                                     **({"requested_by": req.get("actor")} if req else {})}))
+        planned += 1
+    if isinstance(payload.get("branches"), dict):
+        doc["branches"] = {str(k): str(v) for k, v in payload["branches"].items()}
+    if "patterns" in payload:
+        doc["patterns"] = [str(x) for x in payload.get("patterns") or []][:50]
+    if payload.get("default_branch"):
+        doc["default_branch"] = str(payload["default_branch"])
+    doc.update({"last_ok": p.now, "last_error": ""})
+    effects.append(fx.store_write("sources", name, doc))
+    if "schedules" in payload:
+        keep = set()
+        for item in (payload.get("schedules") or [])[:32]:
+            try:
+                job, expr, lane, timeout_s, quiet = item
+                cron.parse(expr)
+            except (TypeError, ValueError):
+                continue
+            if lane not in LANES:
+                continue
+            key = hashlib.sha256(f"git:{name}\0{job}".encode()).hexdigest()[:32]
+            keep.add(key)
+            old = _plain(host.store_get("schedules", key))
+            effects.append(fx.store_write("schedules", key, {
+                **old, "repo": name, "source": name, "job": str(job), "expr": expr, "lane": lane,
+                "timeout_s": int(timeout_s), "quiet": int(bool(quiet)), "ref": doc.get("default_branch", ""),
+                "sha": (doc.get("branches") or {}).get(doc.get("default_branch", ""), ""), "private": True,
+                "installation": 0, "at": p.now}))
+        for old in host.store_query("schedules", where={"source": name}, limit=100):
+            if old["_key"] not in keep:
+                effects.append(fx.store_delete("schedules", old["_key"]))
+    if req:
+        effects.append(fx.store_write("requests", rid, {**req, "state": "done",
+                                                         "detail": f"{planned} commit(s) to build"}))
+    return mp.CampaignTickResult(effects=effects, message=f"{planned} commit(s) found" if planned else "")
 
 
 def control_tick(p: mp.CampaignTickParams, host, settings: dict) -> mp.CampaignTickResult:
@@ -212,7 +368,8 @@ def control_tick(p: mp.CampaignTickParams, host, settings: dict) -> mp.CampaignT
         effects += supersede(hid, doc, host)
         effects += plan_head(hid, doc, settings)
         planned += 1
-    for hid, head, mark in due_schedules(host, p.now):
+    effects += plan_resolves(host, settings, p.now)
+    for hid, head, mark in due_schedules(host, p.now, settings):
         if host.store_get("heads", hid):
             effects.append(mark)
             continue
@@ -250,6 +407,8 @@ def commit_tick(p: mp.CampaignTickParams, host) -> mp.CampaignTickResult:
 def tick(p: mp.CampaignTickParams, host, settings: dict) -> mp.CampaignTickResult:
     if p.campaign.get("campaign_id") == CONTROL:
         return control_tick(p, host, settings)
+    if (p.campaign.get("labels") or {}).get("kind") == "resolve":
+        return resolve_tick(p, host)
     return commit_tick(p, host)
 
 
@@ -290,6 +449,26 @@ def op_effects(verb: str, params: dict, actor: str, host) -> tuple[str, list[mp.
         nid = head_id(new["repo"], new["event"], where_of(new), new["sha"], nonce)
         return f"Run {head['repo']}@{head['sha'][:7]} again", [
             fx.store_write("heads", nid, new), fx.store_write("heads", hid, {**head, "reruns": reruns})]
+    if verb == "run":
+        source = str(params.get("source", ""))
+        try:
+            entries = host.settings_get("git_sources")
+        except Exception:                                  # noqa: BLE001 (an older host: no settings callback)
+            entries = None
+        if not gitsource.find(entries, source):
+            raise ValueError(f"no git source named {source!r} (the setting git_sources); GitHub repositories run "
+                             "from GitHub: use Run again on a commit")
+        ref = str(params.get("ref") or "")
+        only = sorted({str(x) for x in params.get("jobs") or []})
+        rid = hashlib.sha256(json.dumps([source, ref, only]).encode()).hexdigest()[:32]
+        prev = _plain(host.store_get("requests", rid))
+        if prev.get("state") in ("new", "resolving"):
+            return f"{source} is already queued to run", []
+        count = int(prev.get("count") or 0) + 1
+        what = f"{source}@{ref or 'default branch'}" + (f" ({', '.join(only)})" if only else "")
+        return f"Run {what} now", [fx.store_write("requests", rid, {
+            "source": source, "ref": ref, "jobs": only, "actor": actor, "state": "new", "count": count,
+            "nonce": f"run-{count}-{rid[:8]}"})]
     if verb == "cancel":
         hid = str(params.get("head", ""))
         head = host.store_get("heads", hid)
@@ -307,6 +486,15 @@ def golden_digest() -> str:
 
 def evaluate(p: mp.ResultEvaluateParams) -> mp.ResultEvaluateResult:
     payload = (p.result or {}).get("payload") or {}
+    if payload.get("resolve"):
+        conclusion = "failure" if payload.get("error") else "success"
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        return mp.ResultEvaluateResult(verdict="accept", value=1.0 if conclusion == "success" else 0.0, digest=digest,
+                                       digest_version=1,
+                                       fields={"conclusion": conclusion, "passed": 0.0,
+                                               "seconds": float(payload.get("seconds") or 0),
+                                               "node": str(payload.get("node") or "")},
+                                       summary={"conclusion": conclusion})
     if "selftest" in payload:
         d = str(payload.get("digest", ""))
         if d != golden_digest():

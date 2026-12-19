@@ -24,12 +24,13 @@ import threading
 import time
 from pathlib import Path
 
-from . import VERSION, config, github, logs, profiles, selftest
+from . import VERSION, config, gitsource, github, logs, profiles, selftest
 from .executors import (SIMULATOR_SETUP, VM_RUN, XCODE_CHECK, ContainerExecutor, HostSessionExecutor, InfraError,
                         LocalExecutor, job_script)
 
 EXIT_OK, EXIT_JOB, EXIT_HOST, EXIT_TRANSIENT = 0, 2, 3, 75
 TAIL_EVERY_S = 30
+LOG_TAIL_MAX = 16000
 
 
 def atomic_write(path: Path, obj):
@@ -119,6 +120,22 @@ class Reporter:
             pass
 
 
+class NullReporter:
+    """A git source's job: nothing to report to; the result and the log's tail go to Oarbank."""
+
+    def start(self, title: str, summary: str):
+        pass
+
+    def progress(self, title: str, summary: str, text: str):
+        pass
+
+    def finish(self, conclusion: str, title: str, summary: str, text: str, annotations: list[dict]):
+        pass
+
+    def requeue(self, why: str):
+        pass
+
+
 def _iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -141,18 +158,36 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
         return fail(workdir, "ci/bad_spec", "the spec lacks repo, sha, job or lane", "job", False)
     secrets = _json_env("OARBANK_SECRETS_FILE")
     settings = _json_env("OARBANK_SETTINGS_FILE")
-    key, app_id = secrets.get("github_app_key"), settings.get("github_app_id")
-    if not key or not app_id:
-        return fail(workdir, "ci/not_configured", "github_app_key or github_app_id is not set", "host", True)
-    app = github.App(app_id, key, settings.get("github_api") or github.API)
-    iid = int(p.get("installation") or 0) or app.installation_for(*repo.split("/", 1))
-    owner, name = repo.split("/", 1)
-    checks_token = app.token(iid, repositories=[name], permissions={"checks": "write", "metadata": "read"})
-    read_token = app.token(iid, permissions={"contents": "read", "metadata": "read"})
-    redact = logs.Redactor([checks_token, read_token, key])
-    http = github.Http(checks_token, settings.get("github_api") or github.API)
     node = socket.gethostname().split(".")[0]
-    rep = Reporter(http, repo, sha, job_name, p.get("check_run_id"), redact, settings.get("console_url") or "")
+    source = p.get("source")
+    if source:
+        # A git source: no GitHub at all. Credentials from the secret git_credentials; results stay in Oarbank.
+        src = gitsource.find(settings.get("git_sources"), source)
+        if not src:
+            return fail(workdir, "ci/unknown_source", f"no git source named {source!r} in the setting git_sources",
+                        "job", False)
+        creds = gitsource.credentials(secrets.get("git_credentials"))
+        redact = logs.Redactor(gitsource.redactions(creds))
+        rep = NullReporter()
+        checkout_env = {**gitsource.git_env(src, creds, settings.get("git_known_hosts") or ""), "OARBANK_CI_SHA": sha,
+                        "OARBANK_CI_SUBMODULES": "1"}
+        read_http = None
+    else:
+        key, app_id = secrets.get("github_app_key"), settings.get("github_app_id")
+        if not key or not app_id:
+            return fail(workdir, "ci/not_configured", "github_app_key or github_app_id is not set", "host", True)
+        app = github.App(app_id, key, settings.get("github_api") or github.API)
+        iid = int(p.get("installation") or 0) or app.installation_for(*repo.split("/", 1))
+        owner, name = repo.split("/", 1)
+        checks_token = app.token(iid, repositories=[name], permissions={"checks": "write", "metadata": "read"})
+        read_token = app.token(iid, permissions={"contents": "read", "metadata": "read"})
+        redact = logs.Redactor([checks_token, read_token, key])
+        http = github.Http(checks_token, settings.get("github_api") or github.API)
+        rep = Reporter(http, repo, sha, job_name, p.get("check_run_id"), redact, settings.get("console_url") or "")
+        checkout_env = {"OARBANK_CI_REPO": repo, "OARBANK_CI_SHA": sha, "OARBANK_CI_GIT_TOKEN": read_token,
+                        "OARBANK_CI_SUBMODULES": "1",
+                        "OARBANK_CI_GIT_BASE": settings.get("github_git") or "https://github.com"}
+        read_http = github.Http(read_token, http.api)
     rep.start("Running", f"On `{node}` ({lane} lane). Checking out {sha[:7]}…")
 
     (workdir / "logs").mkdir(exist_ok=True)
@@ -166,29 +201,30 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
         prof_custom = settings.get("profiles") or {}
         images = settings.get("images") or {}
         image_ref = None
-        if lane == "linux":
-            # the image must be known before checkout; read the config through the API
-            text = github.read_file(github.Http(read_token, http.api), repo, config.PATH, sha) or ""
+        if lane == "linux" and read_http is not None:
+            # GitHub: the image must be known before checkout; read the config through the API
+            text = github.read_file(read_http, repo, config.PATH, sha) or ""
             cfg = config.parse(text)
             job = next(j for j in cfg.jobs if j.name == job_name)
             prof = profiles.resolve(list(cfg.profiles) + list(job.profiles), prof_custom)
-            image_name = job.image or prof["image"] or "base"
-            image_ref = images.get(image_name)
-            if not image_ref:
-                raise ValueError(f"image {image_name!r} is not in the module's images setting")
+            image_ref = _image(images, job.image or prof["image"] or "base")
+        elif lane == "linux":
+            image_ref = _image(images, "base")       # a git source: check out with the base image, then pick
         ex = _executor(lane, workdir, image_ref, [], None, None)
-        co = ex.checkout({"OARBANK_CI_REPO": repo, "OARBANK_CI_SHA": sha, "OARBANK_CI_GIT_TOKEN": read_token,
-                          "OARBANK_CI_SUBMODULES": "1",
-                          "OARBANK_CI_GIT_BASE": settings.get("github_git") or "https://github.com"}, log, 900)
+        co = ex.checkout(checkout_env, log, 900)
         if co.exit_code != 0:
             raise InfraError("ci/checkout_failed", logs.tail(redact(log.read_text(errors="replace")), 20))
         cfg_path = workdir / "src" / config.PATH
         if cfg_path.exists():
             cfg = config.parse(cfg_path.read_text(encoding="utf-8"))
-        elif lane != "linux":
+        elif lane != "linux" or read_http is None:
             raise ValueError(f"the checkout has no {config.PATH}")
         job = next(j for j in cfg.jobs if j.name == job_name)
         prof = profiles.resolve(list(cfg.profiles) + list(job.profiles), prof_custom)
+        if lane == "linux" and read_http is None:
+            want = _image(images, job.image or prof["image"] or "base")
+            if want != image_ref:
+                ex = _executor(lane, workdir, want, [], None, None)
         if lane == "linux" and prof["caches"]:
             ex.caches = prof["caches"]
     except InfraError as e:
@@ -196,7 +232,8 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
         return fail(workdir, e.code, e.detail, "transient", True)
     except (config.ConfigError, ValueError, StopIteration) as e:
         rep.finish("failure", "Configuration problem", f"`{job_name}`: {e}", "", [])
-        result(out, {"conclusion": "failure", "seconds": time.time() - started, "node": node, "exit_code": None})
+        result(out, {"conclusion": "failure", "seconds": time.time() - started, "node": node, "exit_code": None,
+                     **({"log_tail": f"Configuration problem: {e}"[:logs.SUMMARY_MAX]} if source else {})})
         return EXIT_OK
 
     env = {**dict(cfg.env), **prof["env"], **dict(job.env), "OARBANK_CI_REPO": repo, "OARBANK_CI_SHA": sha,
@@ -261,9 +298,115 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
                f"Last lines of the log:\n\n```\n{logs.tail(text, 60, 20000)}\n```")
     rep.finish(conclusion, title, summary, "```\n" + logs.tail(text, 400) + "\n```", ann)
     atomic_write(workdir / "log-index.json", {"lines": text.count("\n"), "bytes": len(text)})
-    result(out, {"conclusion": conclusion, "seconds": round(seconds, 1), "node": node, "exit_code": r.exit_code,
-                 "annotations": len(ann)})
+    payload = {"conclusion": conclusion, "seconds": round(seconds, 1), "node": node, "exit_code": r.exit_code,
+               "annotations": len(ann)}
+    if source:
+        payload["log_tail"] = logs.tail(text, 200, LOG_TAIL_MAX)       # nowhere else to read it: keep it in Oarbank
+    result(out, payload)
     return EXIT_OK
+
+
+def _image(images: dict, name: str) -> str:
+    ref = images.get(name)
+    if not ref:
+        raise ValueError(f"image {name!r} is not in the module's images setting")
+    return ref
+
+
+# ---- resolve: which commits of a git source to build -----------------------------------------------------------------
+
+def run_resolve(spec: dict, workdir: Path, out: Path) -> int:
+    """List the source's branches, read `.oarbank/ci.toml` at each changed one and report the jobs to run. Always
+    writes a result (with `error` when the server can't be read), so the coordinator can show what went wrong; only a
+    node problem (no container runtime, no host session) is an Oarbank failure."""
+    p = spec.get("payload") or {}
+    name = str(p.get("source") or "")
+    settings = _json_env("OARBANK_SETTINGS_FILE")
+    secrets = _json_env("OARBANK_SECRETS_FILE")
+    node = socket.gethostname().split(".")[0]
+    started = time.time()
+
+    def done(**extra) -> int:
+        result(out, {"resolve": True, "source": name, "node": node, "seconds": round(time.time() - started, 1),
+                     "conclusion": "failure" if extra.get("error") else "success", **extra})
+        return EXIT_OK
+
+    src = gitsource.find(settings.get("git_sources"), name)
+    if not src:
+        return done(error=f"no git source named {name!r} in the setting git_sources")
+    creds = gitsource.credentials(secrets.get("git_credentials"))
+    redact = logs.Redactor(gitsource.redactions(creds))
+    env = gitsource.git_env(src, creds, settings.get("git_known_hosts") or "")
+    lane = "macos" if spec.get("stage") == "git_resolve_mac" else "linux"
+    (workdir / "logs").mkdir(exist_ok=True)
+    (workdir / "src").mkdir(exist_ok=True)
+    log = workdir / "logs" / "job.log"
+    log.touch()
+    ex = None
+    try:
+        local = os.environ.get("OARBANK_CI_LOCAL") == "1"
+        image_ref = _image(settings.get("images") or {}, "base") if lane == "linux" and not local else None
+        ex = _executor(lane, workdir, image_ref, [], 1, 1)
+        r = ex.run(gitsource.LS_SCRIPT, env, log, 300)
+        text = log.read_text(errors="replace")
+        if r.exit_code != 0:
+            return done(error="cannot list the branches: " + logs.tail(redact(text), 8, 1500))
+        default, heads = gitsource.parse_ls(text)
+        known = {str(k): str(v) for k, v in (p.get("known") or {}).items()}
+        want_ref = str(p.get("want_ref") or "")
+        if p.get("manual") and not want_ref:
+            want_ref = default
+        patterns = list(src.branches) or list(p.get("patterns") or [])
+        if not default and not patterns and not want_ref:
+            return done(error="the server does not name its default branch: set branches for this source")
+        fetch, matched = gitsource.plan_fetch(default, heads, patterns, known, want_ref)
+        if want_ref and not fetch:
+            return done(error=f"the remote has no branch {want_ref!r}")
+        cfgs = {}
+        if fetch:
+            log.write_text("")
+            r = ex.run(gitsource.FETCH_SCRIPT, {**env, "OARBANK_CI_FETCH": "\n".join(fetch)}, log, 600)
+            text = log.read_text(errors="replace")
+            if r.exit_code != 0:
+                return done(error="cannot read the branches: " + logs.tail(redact(text), 8, 1500))
+            cfgs = gitsource.parse_cfg(text)
+    except InfraError as e:
+        return fail(workdir, e.code, e.detail, "transient", True)
+    except ValueError as e:
+        return done(error=str(e))
+    finally:
+        if ex is not None:
+            ex.cleanup()
+
+    event = "manual" if p.get("manual") else "push"
+    only = set(p.get("jobs") or [])
+    out_heads, new_known, extra = [], dict(known), {}
+    for b in fetch:
+        sha, text = cfgs.get(b, ("!", None))
+        if sha == "!":
+            continue                                          # could not fetch it: try again next time
+        new_known[b] = sha
+        if text is None:
+            continue                                          # no .oarbank/ci.toml at this commit
+        h = {"ref": b, "sha": sha, "event": event, "jobs": [], "config_error": ""}
+        try:
+            if len(text.encode()) > gitsource.MAX_CONFIG_BYTES:
+                raise config.ConfigError([f"{config.PATH}: larger than 64 KiB"])
+            cfg = config.parse(text)
+            jobs = [j for j in cfg.jobs_for(event) if not only or j.name in only]
+            h["jobs"] = [j.compact() for j in jobs]
+            if b == default and not p.get("manual"):
+                extra["patterns"] = list(cfg.branches)
+                extra["schedules"] = [[j.name, j.schedule, j.lane, j.timeout_s, int(j.quiet)]
+                                      for j in cfg.jobs if j.schedule][:32]
+        except config.ConfigError as e:
+            h["config_error"] = "; ".join(e.problems)[:1000]
+        if h["jobs"] or h["config_error"]:
+            out_heads.append(h)
+    if not p.get("manual"):
+        # forget branches that are gone or no longer match; keep the ones not read yet as they were
+        new_known = {b: new_known[b] for b in matched if b in new_known}
+    return done(default_branch=default, branches=new_known, heads=out_heads, **extra)
 
 
 def _read(path: Path) -> dict:
@@ -283,6 +426,8 @@ def run(spec_path: Path, workdir: Path, out: Path) -> int:
     if spec.get("stage") == "selftest" or (spec.get("payload") or {}).get("selftest"):
         result(out, {"selftest": True, "digest": selftest.digest()})
         return EXIT_OK
+    if (spec.get("payload") or {}).get("resolve"):
+        return run_resolve(spec, workdir, out)
     try:
         return run_job(spec, workdir, out)
     except github.GitHubError as e:
