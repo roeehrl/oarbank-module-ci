@@ -142,8 +142,8 @@ def _handler(flow: _Flow, homepage: str):
                 flow.code = q.get("code", [""])[0] or None
                 if not flow.code:
                     flow.error = "GitHub sent no code"
+                flow.done.set()                          # before the reply: whoever reads it sees the flow done
                 self._send(200, "<p>Done. Go back to the terminal.</p>")
-                flow.done.set()
                 return
             self._send(404, "<p>Not found</p>")
 
