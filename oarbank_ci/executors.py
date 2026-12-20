@@ -54,7 +54,7 @@ if [ -n "${OARBANK_CI_GIT_TOKEN:-}" ]; then
 fi
 unset OARBANK_CI_GIT_TOKEN
 mkdir -p "$OARBANK_CI_MIRRORS"
-[ -d "$m" ] || git init -q --bare "$m"
+oc_lock "$m"
 for i in 1 2 3; do
   # Every branch, then the commit itself unless a branch brought it (some servers refuse fetching by commit id).
   if git -C "$m" fetch -q --prune --no-tags "$url" '+refs/heads/*:refs/heads/*' \
@@ -65,6 +65,7 @@ for i in 1 2 3; do
 done
 rm -rf "$OARBANK_CI_SRC"
 git clone -q --no-checkout "$m" "$OARBANK_CI_SRC"
+oc_unlock
 git -C "$OARBANK_CI_SRC" remote set-url origin "$url"
 git -C "$OARBANK_CI_SRC" -c advice.detachedHead=false checkout -q --detach "$OARBANK_CI_SHA"
 if [ "${OARBANK_CI_SUBMODULES:-1}" = 1 ] && [ -f "$OARBANK_CI_SRC/.gitmodules" ]; then

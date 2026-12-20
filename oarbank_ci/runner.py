@@ -33,6 +33,35 @@ TAIL_EVERY_S = 30
 LOG_TAIL_MAX = 16000
 
 
+class HeldClock:
+    """Time this job spent frozen. Host protection pauses a job by stopping all of its processes, this runner's too,
+    so a tick that comes late by more than `gap_s` is time the job was held, which the result then reports."""
+
+    def __init__(self, tick_s: float = 1.0, gap_s: float = 5.0):
+        self.tick_s, self.gap_s, self.held_s, self.holds = tick_s, gap_s, 0.0, 0
+        self._stop = threading.Event()
+        self._t = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> "HeldClock":
+        self._t.start()
+        return self
+
+    def stop(self) -> float:
+        self._stop.set()
+        self._t.join(timeout=2)
+        return self.held_s
+
+    def _run(self):
+        last = time.monotonic()
+        while not self._stop.wait(self.tick_s):
+            now = time.monotonic()
+            late = now - last - self.tick_s
+            if late > self.gap_s:
+                self.held_s += late
+                self.holds += 1
+            last = now
+
+
 def atomic_write(path: Path, obj):
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(obj), encoding="utf-8")
@@ -195,6 +224,7 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
     log = workdir / "logs" / "job.log"
     log.touch()
     started = time.time()
+    held = HeldClock().start()
 
     # The job's own definition comes from the commit itself, after checkout (the spec only names it).
     try:
@@ -285,13 +315,16 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
         ex.cleanup()
 
     text = redact(log.read_text(errors="replace"))
-    seconds = time.time() - started
+    seconds, held_s = time.time() - started, held.stop()
     if r.exit_code is None:
         conclusion, title = "timed_out", f"Timed out after {_dur(job.timeout_s)}"
     elif r.exit_code == 0:
         conclusion, title = "success", f"Passed in {_dur(seconds)}"
     else:
         conclusion, title = "failure", f"Failed (exit {r.exit_code}) after {_dur(seconds)}"
+    if held_s >= 1:
+        # the time counts against the job's timeout, so say how much of it the host held the job
+        title += f" (paused {_dur(held_s)} by host protection, {held.holds}x)"
     roots = [str(workdir / "src"), "/w/src", "/Users/admin/src"]
     ann = logs.annotations(text, roots)
     summary = (f"**{title}** on `{node}` ({lane} lane, {platform.machine()}).\n\n"
@@ -300,6 +333,8 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
     atomic_write(workdir / "log-index.json", {"lines": text.count("\n"), "bytes": len(text)})
     payload = {"conclusion": conclusion, "seconds": round(seconds, 1), "node": node, "exit_code": r.exit_code,
                "annotations": len(ann)}
+    if held_s >= 1:
+        payload["held_s"], payload["holds"] = round(held_s, 1), held.holds
     if source:
         payload["log_tail"] = logs.tail(text, 200, LOG_TAIL_MAX)       # nowhere else to read it: keep it in Oarbank
     result(out, payload)

@@ -129,6 +129,34 @@ if [ -n "${OARBANK_CI_GIT_CREDS:-}" ]; then
   fi
 fi
 unset OARBANK_CI_GIT_CREDS
+
+# One job at a time per mirror on a node. A job host protection froze keeps its lock until it resumes (at most 10
+# minutes, then Oarbank stops it); a stopped or killed job leaves the lock behind, found stale once its holder stops
+# touching it. Holding the lock, git's own lock files in the mirror belong to nobody (a fetch killed halfway leaves
+# them) and are removed, and a mirror git cannot read is made again.
+oc_lock() {
+  _oc_l="$1.lock.d"; _oc_said=""
+  while ! mkdir "$_oc_l" 2>/dev/null; do
+    _oc_m="$(stat -c %Y "$_oc_l" 2>/dev/null || stat -f %m "$_oc_l" 2>/dev/null || date +%s)"
+    if [ $(( $(date +%s) - _oc_m )) -gt "${OARBANK_CI_LOCK_STALE_S:-900}" ]; then
+      echo "removing a stale lock on $(basename "$1") (its job is gone)"; rm -rf "$_oc_l"; continue
+    fi
+    [ -n "$_oc_said" ] || { echo "waiting for another job to finish updating $(basename "$1")"; _oc_said=1; }
+    sleep 2
+  done
+  # the holder's heartbeat: it ends with the job, even one killed without a chance to clean up
+  ( while sleep 60; do kill -0 $$ 2>/dev/null && touch "$_oc_l" 2>/dev/null || exit 0; done ) \
+    </dev/null >/dev/null 2>&1 &
+  _oc_hb=$!
+  trap 'kill "$_oc_hb" 2>/dev/null; rm -rf "$_oc_tmp" "$_oc_l"' EXIT
+  if [ -d "$1" ]; then
+    find "$1" -name '*.lock' -type f -delete 2>/dev/null || true
+    git -C "$1" rev-parse --git-dir >/dev/null 2>&1 \
+      || { echo "rebuilding the unreadable mirror $(basename "$1")"; rm -rf "$1"; }
+  fi
+  [ -d "$1" ] || git init -q --bare "$1"
+}
+oc_unlock() { kill "$_oc_hb" 2>/dev/null || true; rm -rf "$_oc_l"; trap 'rm -rf "$_oc_tmp"' EXIT; }
 '''
 
 LS_SCRIPT = "set -euo pipefail\n" + GIT_AUTH + r'''
@@ -143,7 +171,7 @@ printf '%s\n' "$out" | sed 's/^/::oarci-ls /'
 FETCH_SCRIPT = "set -euo pipefail\n" + GIT_AUTH + r'''
 m="${OARBANK_CI_MIRRORS}/${OARBANK_CI_MIRROR}-cfg.git"   # shallow; the checkout keeps a full mirror
 mkdir -p "$OARBANK_CI_MIRRORS"
-[ -d "$m" ] || git init -q --bare "$m"
+oc_lock "$m"
 printf '%s\n' "$OARBANK_CI_FETCH" | while IFS= read -r b; do
   [ -n "$b" ] || continue
   if ! git -C "$m" fetch -q --depth 1 --no-tags "$OARBANK_CI_GIT_URL" "+refs/heads/$b:refs/oarci/$b"; then
@@ -156,6 +184,7 @@ printf '%s\n' "$OARBANK_CI_FETCH" | while IFS= read -r b; do
     echo "::oarci-cfg $b $sha -"
   fi
 done
+oc_unlock
 '''
 
 

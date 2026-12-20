@@ -110,6 +110,16 @@
      }
     }
    }
+  },
+  "held_s": {
+   "type": "number",
+   "minimum": 0,
+   "description": "Seconds host protection held the job paused (counted in seconds and against its timeout)."
+  },
+  "holds": {
+   "type": "integer",
+   "minimum": 0,
+   "description": "How many times host protection paused the job."
   }
  }
 }
