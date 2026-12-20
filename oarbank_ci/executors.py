@@ -240,7 +240,17 @@ class HostSessionExecutor:
         r = self._call(["/bin/bash", "-c", wrapped], {**self.env_base(), **env}, timeout_s, stdin)
         if r.timed_out:
             return StepResult(None, time.time() - start)
-        return StepResult(r.exit_code if r.exit_code is not None else 128 + (r.signal or 9), time.time() - start)
+        code = r.exit_code if r.exit_code is not None else 128 + (r.signal or 9)
+        # What the session printed before its own redirect took over (a shell that cannot open the log, say) never
+        # reaches the log: add it, so a failed step always says why.
+        early = "".join(x for x in (r.stdout_tail, r.stderr_tail) if x).strip()
+        if code != 0 and early:
+            try:
+                with open(log, "a", encoding="utf-8") as f:
+                    f.write(f"\n[host session output]\n{early}\n")
+            except OSError:
+                pass
+        return StepResult(code, time.time() - start)
 
     def checkout(self, env: dict, log: Path, timeout_s: float = 900) -> StepResult:
         return self._run(CHECKOUT_SCRIPT, env, log, timeout_s)
