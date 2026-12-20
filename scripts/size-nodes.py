@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Size each Mac for CI from its own RAM and cores, as Oarbank node settings.
 
-Run it on the coordinator host with the coordinator's Python (it reads the fleet through the `oarbank` CLI's API
-client and writes with the `oarbank` CLI, so every change is audited with a reason):
+Run it on the coordinator host (it reads the fleet through the coordinator's own Python and API client, and writes
+with the `oarbank` CLI, so every change is audited with a reason):
 
-    /Library/Oarbank/Coordinator/current/python/bin/python3 scripts/size-nodes.py            # print the plan
-    /Library/Oarbank/Coordinator/current/python/bin/python3 scripts/size-nodes.py --apply    # set it
+    python3 scripts/size-nodes.py            # print the plan
+    python3 scripts/size-nodes.py --apply    # set it
 
 Per node (RAM and physical cores = performance + efficiency/2, from the node's facts):
 
@@ -25,6 +25,22 @@ import subprocess
 import sys
 
 OARBANK = "/usr/local/bin/oarbank"
+COORD_PY = ("/Library/Oarbank/Coordinator/current/python/bin/python3",
+            "/opt/oarbank/coordinator-builds/current/python/bin/python3")
+FLEET = "import json; from oarbank.cli import main as m; print(json.dumps(m.api('GET', '/api/v1/fleet')))"
+
+
+def fleet() -> dict:
+    """The coordinator's /api/v1/fleet, read with its own API client (this script never imports Oarbank core)."""
+    import json
+    import os
+    py = next((p for p in COORD_PY if os.path.exists(p)), None)
+    if not py:
+        sys.exit("no Oarbank coordinator here: run this on the coordinator host")
+    r = subprocess.run([py, "-c", FLEET], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"reading the fleet failed: {r.stderr.strip()[-300:]}")
+    return json.loads(r.stdout)
 
 
 def plan_for(ram_gb: float, perf: int, eff: int, limit: float | None, a) -> dict:
@@ -51,10 +67,6 @@ def main(argv=None) -> int:
     ap.add_argument("--max-cores", type=int, default=8)
     ap.add_argument("--reason", default="CI sizing from each node's RAM and cores (scripts/size-nodes.py)")
     a = ap.parse_args(argv)
-    try:
-        from oarbank.cli import main as cli
-    except ImportError:
-        sys.exit("run this with the coordinator's Python: /Library/Oarbank/Coordinator/current/python/bin/python3")
     limits = {}
     for item in a.limit_mem:
         host, _, gb = item.partition("=")
@@ -62,7 +74,7 @@ def main(argv=None) -> int:
     only = set(filter(None, (a.nodes or "").split(",")))
     skip = set(filter(None, a.skip.split(",")))
     rows = []
-    for n in cli.api("GET", "/api/v1/fleet")["nodes"]:
+    for n in fleet()["nodes"]:
         host = n["hostname"]
         if (only and host not in only) or host in skip:
             continue
@@ -83,7 +95,8 @@ def main(argv=None) -> int:
     failed = 0
     for host, *_, p in rows:
         for key, val in p.items():
-            r = subprocess.run([OARBANK, "settings", "set", key, str(val), "--node", host, "--yes", "--reason", a.reason],
+            r = subprocess.run([OARBANK, "settings", "set", key, str(val), "--node", host, "--yes",
+                                "--reason", a.reason],
                                capture_output=True, text=True)
             ok = r.returncode == 0
             failed += not ok
