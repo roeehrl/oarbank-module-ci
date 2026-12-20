@@ -45,6 +45,7 @@ LANE_STAGE = {"linux": "linux", "macos": "macos", "vm": "vm"}
 # host protection has to act (core 2.12)
 QUIET_STAGE = {"linux": "linux_quiet", "macos": "macos_quiet"}
 DEFAULT_RESOURCES = {"linux": (4.0, 6.0), "macos": (4.0, 8.0), "vm": (4.0, 10.0)}
+HOST_SESSION_LANES = ("macos", "vm")
 KEEP_DAYS = 30
 MAX_HEADS_PER_TICK = 50
 TERMINAL = {"done", "failed", "quarantined", "cancelled"}
@@ -138,7 +139,7 @@ def on_report(p: mp.WorkloadReportParams) -> mp.WorkloadReportResult:
 
 # ---- planning ---------------------------------------------------------------------------------------------------------
 
-def resources_for(lane: str, cpu: float, mem: float, quiet: bool, settings: dict) -> dict:
+def resources_for(lane: str, cpu: float, mem: float, quiet: bool, settings: dict) -> dict | None:
     d_cpu, d_mem = DEFAULT_RESOURCES[lane]
     lanes = settings.get("lanes") or {}
     d_cpu = float(lanes.get(lane, {}).get("cpu", d_cpu))
@@ -148,7 +149,12 @@ def resources_for(lane: str, cpu: float, mem: float, quiet: bool, settings: dict
         # Run-to-completion keeps protection off the job; reserving a whole node's cores also keeps other CI jobs from
         # running beside it, so its timings are its own.
         cpu = max(cpu, float(settings.get("quiet_cpu", 12)))
-    return {"cpu": cpu, "mem_gb": mem}
+    if lane in HOST_SESSION_LANES:
+        # Oarbank core before 2.13.2 takes an item's resources in place of its stage's, and an item cannot name the
+        # module's account pool, so a sized macOS or VM job would run with no host session. Until then these jobs
+        # reserve what their stage says (cpu 4, 8 or 10 GB): None asks for exactly that.
+        return None
+    return {"cpu": cpu, "mem_gb": mem, "pools": {"containers": 1}}     # the stage's pool, kept when sizing
 
 
 def plan_head(hid: str, head: dict, settings: dict) -> list[mp.Effect]:
@@ -238,7 +244,7 @@ def resolve_job(source: str, nonce: str, payload: dict, stage: str, request: str
     key = keys.job_key(MODULE_ID, COMPAT, {"resolve": source, "nonce": nonce}, stage)
     return [fx.campaign_create(cid, f"{source}: look for new commits"[:120], priority=PRIORITY["manual"],
                                labels={"kind": "resolve", "source": source, "request": request}),
-            fx.jobs_enqueue(cid, [fx.job(key, payload, stage=stage, resources={"cpu": 1.0, "mem_gb": 0.5},
+            fx.jobs_enqueue(cid, [fx.job(key, payload, stage=stage,       # the stage's size and pool (cpu 1, 0.5 GB)
                                          timeout_s=900, priority=PRIORITY["manual"], name=f"{source} resolve"[:120],
                                          labels={"source": source, "resolve": "1"})])]
 

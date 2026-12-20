@@ -221,6 +221,21 @@ def test_quiet_jobs_go_to_run_to_completion_stages():
     assert jobs["t"]["timeout_s"] <= 1800 and jobs["t"]["resources"]["cpu"] == 12
 
 
+
+def test_jobs_keep_their_stage_pools():
+    """A job's resources replace its stage's on Oarbank core before 2.13.2: never drop the stage's pool."""
+    from oarbank_ci import planner
+    head = {"repo": "o/a", "sha": "a" * 40, "ref": "main", "pr": None, "event": "push", "private": True,
+            "installation": 1, "checks": {}, "nonce": "", "head_repo": "o/a", "source": "lib",
+            "jobs": [["l", "linux", 600, 0, 2, 3], ["m", "macos", 600, 0, 6, 10], ["v", "vm", 600, 0, 0, 0]]}
+    jobs = {j["spec"]["job"]: j for e in planner.plan_head("h" * 32, head, {}) if e.kind == "jobs.enqueue"
+            for j in e.args["jobs"]}
+    assert jobs["l"]["resources"] == {"cpu": 2.0, "mem_gb": 3.0, "pools": {"containers": 1}}
+    assert "resources" not in jobs["m"] and "resources" not in jobs["v"]      # the stage's size and account pool
+    resolve = [j for e in planner.resolve_job("lib", "n1", {}, "git_resolve_mac") if e.kind == "jobs.enqueue"
+               for j in e.args["jobs"]]
+    assert resolve and "resources" not in resolve[0]
+
 def test_quiet_config_limits():
     import pytest
     from oarbank_ci import config

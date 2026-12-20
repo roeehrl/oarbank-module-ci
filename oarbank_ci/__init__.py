@@ -1,4 +1,4 @@
 """oarbank-ci: self-hosted CI for git repositories on the machines you own, as an Oarbank module."""
 MODULE_ID = "dev.codonic.ci"
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 COMPAT = "ci1"
