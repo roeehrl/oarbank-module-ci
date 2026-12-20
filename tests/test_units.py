@@ -267,3 +267,19 @@ def test_host_session_executor_against_a_fake_broker(tmp_path, monkeypatch):
     monkeypatch.setattr(broker, "status", lambda timeout_s=30: {"host_session": {"available": False, "reason": "not assigned"}})
     with pytest.raises(executors.InfraError, match="not assigned"):
         executors.HostSessionExecutor(tmp_path, tmp_path / "data")
+
+
+def test_runner_settings_reach_nodes():
+    """Oarbank delivers only node-scoped module settings to runners and workloads: every key they read must be one."""
+    import json
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    schema = json.loads((root / "schemas" / "settings.schema.json").read_text())["properties"]
+    read = set()
+    for f in ("runner.py", "watcher.py"):      # runners and the watcher workload both get the node's settings file
+        read |= set(re.findall(r'(?:settings|doc)\.get\("([a-z_]+)"', (root / "oarbank_ci" / f).read_text()))
+    read &= set(schema)
+    assert read, "the runner reads no settings?"
+    fleet_only = sorted(k for k in read if (schema[k].get("x-oarbank") or {}).get("scope", "fleet") != "node")
+    assert not fleet_only, f"runner reads fleet-scoped settings it will never get: {fleet_only}"

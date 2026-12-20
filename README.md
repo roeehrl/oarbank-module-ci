@@ -50,9 +50,9 @@ Then, about ten minutes:
 
 1. **Install the module** from the [latest release](https://github.com/roeehrl/oarbank-module-ci/releases):
    ```bash
-   oarbank module install ci-0.3.0.mfb
-   oarbank module approve ci@0.3.0
-   oarbank module enable ci@0.3.0
+   oarbank module install ci-0.3.1.mfb
+   oarbank module approve ci@0.3.1
+   oarbank module enable ci@0.3.1
    ```
 2. **Create the GitHub App** (one browser click; the key is saved to a file only you can read):
    ```bash
@@ -88,7 +88,7 @@ The full walk-through, including the container runtime, image digests and checki
 
 ## Status
 
-`0.3.0`, experimental. Needs Oarbank core 2.12 or later. For Oarbank core 2.10 and 2.11, use 0.1.0.
+`0.3.1`, experimental. Needs Oarbank core 2.12 or later. For Oarbank core 2.10 and 2.11, use 0.1.0.
 
 | Lane | Status |
 |---|---|

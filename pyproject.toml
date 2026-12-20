@@ -1,6 +1,6 @@
 [project]
 name = "oarbank-ci"
-version = "0.3.0"
+version = "0.3.1"
 description = "Self-hosted CI for GitHub repositories on the machines you own, as an Oarbank module"
 readme = "README.md"
 requires-python = ">=3.12"

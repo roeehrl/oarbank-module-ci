@@ -332,10 +332,17 @@ def run() -> int:
     settings = Settings.load(_read_json("OARBANK_SETTINGS_FILE"))
     key = secrets.get("github_app_key")
     w = None
+    app = None
     if key and settings.app_id:
-        w = Watcher(github.App(settings.app_id, key, settings.api), settings, report=wl.report, log=lambda m: wl.log(m))
+        try:
+            app = github.App(settings.app_id, key, settings.api)
+        except Exception as e:                             # noqa: BLE001 (a bad key: say so and stay up)
+            wl.log(f"the secret github_app_key can't be used: {type(e).__name__}: {e}")
+            st.set(True, "GitHub App key unusable (see the workload log); git sources still run")
+    if app is not None:
+        w = Watcher(app, settings, report=wl.report, log=lambda m: wl.log(m))
         st.set(True, "starting")
-    else:
+    elif not (key and settings.app_id):
         # Not broken, just not set up yet: stay up and say so. The agent restarts the workload when settings change.
         # Git sources need no watcher (the coordinator's resolve jobs find their commits), so this is fine on its own.
         wl.log("GitHub is not set up (secret github_app_key, setting github_app_id); git sources run without it")
