@@ -9,7 +9,7 @@ client and writes with the `oarbank` CLI, so every change is audited with a reas
 
 Per node (RAM and physical cores = performance + efficiency/2, from the node's facts):
 
-    mem_gb    = RAM x mem_frac, rounded down to 0.5 GB, and at most --limit-mem for that node
+    mem_gb    = RAM x mem_frac, rounded down to 0.5 GB, at least --min-mem, and at most --limit-mem for that node
     cpu_cores = min(max_cores, floor(mem_gb / gb_per_core), floor(physical cores / 2)), at least 1
     vm_mem_gb = RAM / 16, between 4 and 8 GB   (Oarbank's container VM)
 
@@ -28,7 +28,7 @@ OARBANK = "/usr/local/bin/oarbank"
 
 
 def plan_for(ram_gb: float, perf: int, eff: int, limit: float | None, a) -> dict:
-    mem = math.floor(ram_gb * a.mem_frac * 2) / 2
+    mem = max(math.floor(ram_gb * a.mem_frac * 2) / 2, a.min_mem)
     if limit is not None:
         mem = min(mem, limit)
     phys = perf + eff / 2
@@ -45,6 +45,8 @@ def main(argv=None) -> int:
     ap.add_argument("--limit-mem", action="append", default=[], metavar="HOST=GB",
                     help="at most this much CI memory on HOST (repeatable; HOST may be * for every node)")
     ap.add_argument("--mem-frac", type=float, default=0.19, help="share of RAM CI may use (default 0.19)")
+    ap.add_argument("--min-mem", type=float, default=6.0,
+                    help="CI memory on every node at least (default 6 GB: one Mac CI job)")
     ap.add_argument("--gb-per-core", type=float, default=1.5, help="memory per parallel compile (default 1.5)")
     ap.add_argument("--max-cores", type=int, default=8)
     ap.add_argument("--reason", default="CI sizing from each node's RAM and cores (scripts/size-nodes.py)")
