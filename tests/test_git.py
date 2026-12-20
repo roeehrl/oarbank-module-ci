@@ -285,3 +285,31 @@ def test_removed_source_schedules_stop():
     assert planner.due_schedules(host, 2_000_000.0, SETTINGS) == []
     assert len(planner.due_schedules(host, 2_000_000.0, {"git_sources": [
         {"name": "gone", "url": "https://x/y.git"}]})) == 1
+
+
+def test_a_lost_resolve_frees_its_run_now_request():
+    """A cancelled resolve campaign is never ticked again: its request must not block Run now forever."""
+    host = Host()
+    host.apply(planner.op_effects("start", {}, "owner", host)[1])
+    t = 1_000_000.0
+    run = {"source": "lib", "ref": "main"}
+    host.apply(planner.op_effects("run", run, "owner", host)[1])
+    host.run_tick(planner.CONTROL, t)
+    [req] = host.store_query("requests")
+    assert req["state"] == "resolving" and req["since"] == t
+    assert planner.op_effects("run", run, "owner", host)[0] == "lib is already queued to run"
+    # the resolve campaign is cancelled: nothing reports back; the control tick expires the request
+    host.run_tick(planner.CONTROL, t + planner.RESOLVE_STALE_S - 1)
+    assert host.store_query("requests")[0]["state"] == "resolving"
+    host.run_tick(planner.CONTROL, t + planner.RESOLVE_STALE_S)
+    [req] = host.store_query("requests")
+    assert req["state"] == "failed" and "never reported back" in req["detail"]
+    assert planner.op_effects("run", run, "owner", host)[0].startswith("Run lib@main")
+    # a request left "resolving" by 0.3.2 or earlier (no `since`) gets one, then expires the same way
+    key = req["_key"]
+    host.store[("requests", key)] = {k: v for k, v in req.items() if k not in ("_key", "since", "detail")} | {
+        "state": "resolving"}
+    host.run_tick(planner.CONTROL, t + 5000)
+    assert host.store_get("requests", key)["since"] == t + 5000
+    host.run_tick(planner.CONTROL, t + 5000 + planner.RESOLVE_STALE_S)
+    assert host.store_get("requests", key)["state"] == "failed"

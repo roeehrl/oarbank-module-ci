@@ -249,6 +249,23 @@ def resolve_job(source: str, nonce: str, payload: dict, stage: str, request: str
                                          labels={"source": source, "resolve": "1"})])]
 
 
+def expire_requests(host, now: float) -> list[mp.Effect]:
+    """Fail Run now requests whose resolve never reported back. A resolve campaign that is cancelled (or lost) is not
+    ticked again, so its request would stay "resolving" and every later Run now of it would say it is already queued.
+    After RESOLVE_STALE_S (twice the resolve job's timeout) it is failed, and Run now works again. A request from
+    before 0.3.3 has no `since`: it gets one now and expires that long after."""
+    effects = []
+    for r in host.store_query("requests", where={"state": "resolving"}, limit=100):
+        rid = r.pop("_key")
+        since = r.get("since")
+        if since is None:
+            effects.append(fx.store_write("requests", rid, {**r, "since": now}))
+        elif now - float(since) >= RESOLVE_STALE_S:
+            effects.append(fx.store_write("requests", rid, {**r, "state": "failed", "detail": (
+                "the resolve job never reported back (cancelled or lost); run it again")}))
+    return effects
+
+
 def plan_resolves(host, settings: dict, now: float) -> list[mp.Effect]:
     """Start a resolve job for each source that is due or has a Run now request, one open per source at a time."""
     sources, _problems = gitsource.parse(settings.get("git_sources"))
@@ -258,7 +275,7 @@ def plan_resolves(host, settings: dict, now: float) -> list[mp.Effect]:
     requests: dict[str, list] = {}
     for r in host.store_query("requests", where={"state": "new"}, limit=100):
         requests.setdefault(r.get("source", ""), []).append(r)
-    effects, started = [], 0
+    effects, started = expire_requests(host, now), 0
     for src in sources:
         if started >= MAX_RESOLVES_PER_TICK:
             break
@@ -274,7 +291,7 @@ def plan_resolves(host, settings: dict, now: float) -> list[mp.Effect]:
             nonce = r["nonce"]
             effects += resolve_job(src.name, nonce, {**base, "manual": True, "want_ref": r.get("ref") or "",
                                                      "jobs": r.get("jobs") or [], "nonce": nonce}, stage, rid)
-            effects.append(fx.store_write("requests", rid, {**r, "state": "resolving"}))
+            effects.append(fx.store_write("requests", rid, {**r, "state": "resolving", "since": now}))
         elif src.poll_s and now - float(doc.get("last_poll") or 0) >= src.poll_s:
             nonce = f"poll-{int(now)}"
             effects += resolve_job(src.name, nonce, {**base, "nonce": nonce}, stage)
