@@ -104,7 +104,7 @@ A profile is shared setup that a repository picks by name. Built in:
 
 | Profile | Image (`linux`) | Setup | Caches |
 |---|---|---|---|
-| `rust` | `rust` | Installs the toolchain `rust-toolchain.toml` asks for. On `macos`, installs rustup into the node cache first. `CARGO_TERM_COLOR=always`, `CARGO_INCREMENTAL=0`. | cargo registry and git |
+| `rust` | `rust` | Installs the toolchain `rust-toolchain.toml` asks for (on `macos`, stable when the repository has no toolchain file). On `macos`, installs rustup into the node cache first. `CARGO_TERM_COLOR=always`, `CARGO_INCREMENTAL=0`. | cargo registry and git |
 | `rust-apple` | (extends `rust`) | Adds the macOS and iOS targets (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`). | |
 | `android` | `android` | JDK 17, Android SDK and NDK; Rust with the Android targets. | gradle, cargo registry |
 | `node` | `node` | Node LTS with corepack (pnpm, yarn). | npm |

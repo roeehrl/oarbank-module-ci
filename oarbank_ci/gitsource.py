@@ -118,6 +118,11 @@ def git_env(src: Source, creds: str, known_hosts: str = "") -> dict:
 GIT_AUTH = r'''
 _oc_tmp="$(mktemp -d)"; trap 'rm -rf "$_oc_tmp"' EXIT
 export GIT_TERMINAL_PROMPT=0
+# Mirrors are shared between the node's CI accounts, so git must not refuse one another account last wrote
+# (safe.directory). The empty credential.helper drops helpers from the system config (Xcode's osxkeychain), which
+# cannot reach a keychain in a CI session and only print errors.
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
+  GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1=''
 if [ -n "${OARBANK_CI_GIT_CREDS:-}" ]; then
   ( umask 077; printf '%s' "$OARBANK_CI_GIT_CREDS" | base64 -d > "$_oc_tmp/c" )
   if grep -q -- '-----BEGIN' "$_oc_tmp/c"; then
@@ -125,7 +130,7 @@ if [ -n "${OARBANK_CI_GIT_CREDS:-}" ]; then
     else : > "$_oc_tmp/kh"; _oc_sc=accept-new; fi
     export GIT_SSH_COMMAND="ssh -i $_oc_tmp/c -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$_oc_tmp/kh -o StrictHostKeyChecking=$_oc_sc"
   else
-    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0="store --file=$_oc_tmp/c"
+    export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_2=credential.helper GIT_CONFIG_VALUE_2="store --file=$_oc_tmp/c"
   fi
 fi
 unset OARBANK_CI_GIT_CREDS

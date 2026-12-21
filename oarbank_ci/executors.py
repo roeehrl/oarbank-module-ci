@@ -49,8 +49,10 @@ m="${OARBANK_CI_MIRRORS}/${OARBANK_CI_MIRROR:-$(printf '%s' "$OARBANK_CI_REPO" |
 # The GitHub token goes to git through its environment config (not argv, which other accounts can see) and only for
 # the git server's URL; it is not written into the checkout.
 if [ -n "${OARBANK_CI_GIT_TOKEN:-}" ]; then
-  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${OARBANK_CI_GIT_BASE:-https://github.com}/.extraheader"
-  export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$OARBANK_CI_GIT_TOKEN" | base64 | tr -d '\n')"
+  _oc_n="${GIT_CONFIG_COUNT:-0}"
+  export "GIT_CONFIG_KEY_${_oc_n}=http.${OARBANK_CI_GIT_BASE:-https://github.com}/.extraheader"
+  export "GIT_CONFIG_VALUE_${_oc_n}=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$OARBANK_CI_GIT_TOKEN" | base64 | tr -d '\n')"
+  export GIT_CONFIG_COUNT=$((_oc_n + 1))
 fi
 unset OARBANK_CI_GIT_TOKEN
 mkdir -p "$OARBANK_CI_MIRRORS"

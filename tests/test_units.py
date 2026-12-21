@@ -298,3 +298,25 @@ def test_runner_settings_reach_nodes():
     assert read, "the runner reads no settings?"
     fleet_only = sorted(k for k in read if (schema[k].get("x-oarbank") or {}).get("scope", "fleet") != "node")
     assert not fleet_only, f"runner reads fleet-scoped settings it will never get: {fleet_only}"
+
+
+def test_rust_on_macos_without_a_toolchain_file_uses_stable(tmp_path):
+    """The shared rustup home has no default toolchain: a repo without rust-toolchain.toml gets stable for its job."""
+    import subprocess
+    from oarbank_ci import profiles
+    cache, src, bin_ = tmp_path / "cache", tmp_path / "src", tmp_path / "cache" / "cargo" / "bin"
+    bin_.mkdir(parents=True)
+    src.mkdir()
+    log = tmp_path / "calls"
+    (bin_ / "rustup").write_text(f'#!/bin/sh\necho "$* [$RUSTUP_TOOLCHAIN]" >> {log}\n')
+    (bin_ / "rustup").chmod(0o755)
+    setup = profiles.resolve(["rust"])["host_setup"]
+    script = "set -eo pipefail\n" + "\n".join(setup) + '\necho "tc=$RUSTUP_TOOLCHAIN"\n'
+    r = subprocess.run(["/bin/bash", "-c", script], cwd=src, capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "OARBANK_CI_CACHE": str(cache)})
+    assert r.returncode == 0, r.stderr
+    assert "tc=stable" in r.stdout and "toolchain install stable --profile minimal [stable]" in log.read_text()
+    (src / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.90"\n')
+    r = subprocess.run(["/bin/bash", "-c", script], cwd=src, capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "OARBANK_CI_CACHE": str(cache)})
+    assert r.returncode == 0 and "tc=\n" in r.stdout                  # the file decides
