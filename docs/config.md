@@ -143,6 +143,9 @@ Set with `oarbank settings set <key> <value> --module ci`, or on the module's **
 | `git_sources` | `[]` | Repositories on any git server, built without GitHub: `[{"name", "url", "branches", "poll_s"}]`. See [git-sources.md](git-sources.md). |
 | `git_resolve_on` | `linux` | Where git sources' new commits are looked up: `linux` (a container) or `macos` (a host session). |
 | `git_known_hosts` | `""` | `known_hosts` lines for git servers reached over SSH. Empty: a server's key is accepted on first use (not checked). |
+| `cache_max_gb` | `40` | Per node: the most disk the CI build caches may use. Least recently used caches are deleted to fit. See [Cleanup](design.md#cleanup). |
+| `mirror_keep_days` | `30` | Per node: a git mirror no job fetched for this long is deleted. |
+| `min_free_gb` | `30` | Per node: below this much free disk, least recently used caches are deleted even under the budget. |
 
 Module secrets (`oarbank secret set ci <name>`): `github_app_key` (the App's private key), `git_credentials` (git
 sources: `none`, an SSH private key, or `https://USER:TOKEN@host` lines) and `vm_ssh_key` (the key that logs in to the

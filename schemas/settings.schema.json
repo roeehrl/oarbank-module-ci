@@ -257,6 +257,42 @@
         "scope": "node",
         "advanced": true
       }
+    },
+    "cache_max_gb": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 40,
+      "title": "Cache budget (GB)",
+      "description": "The most disk a node's CI build caches may use. Before a job, the least recently used caches are deleted until they fit (at most once an hour, never while another CI job runs on the node).",
+      "x-oarbank": {
+        "scope": "node",
+        "advanced": true
+      }
+    },
+    "mirror_keep_days": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3650,
+      "default": 30,
+      "title": "Keep unused git mirrors (days)",
+      "description": "A node deletes a repository's git mirror when no job has fetched it for this long.",
+      "x-oarbank": {
+        "scope": "node",
+        "advanced": true
+      }
+    },
+    "min_free_gb": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 10000,
+      "default": 30,
+      "title": "Keep free on disk (GB)",
+      "description": "When the disk holding the CI data has less free than this, a node deletes its least recently used caches (beyond the cache budget) before the next job.",
+      "x-oarbank": {
+        "scope": "node",
+        "advanced": true
+      }
     }
   }
 }

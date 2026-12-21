@@ -124,7 +124,7 @@ class LocalExecutor:
         return self._run(script, env, log, timeout_s, stdin)
 
     def cleanup(self):
-        pass
+        tidy(self.workdir)
 
 
 def _kill_group(p: subprocess.Popen):
@@ -210,6 +210,7 @@ class HostSessionExecutor:
             raise InfraError("ci/no_host_session", "this node's agent offers no broker")
         self.broker, self.workdir = broker, workdir
         self.shared: dict = {}
+        self._cleaned = False
         try:
             st = broker.status().get("host_session") or {}
         except broker.BrokerError as e:
@@ -259,7 +260,59 @@ class HostSessionExecutor:
         return self._run(script, env, log, timeout_s, stdin)
 
     def cleanup(self):
-        pass                                                  # the helper kills the account's processes, wipes home
+        """Run as the account before the lease ends: remove what the job left in the work directory and outside the
+        home (temp files, simulators). The helper then kills the account's processes and wipes its home; doing the
+        bulk here keeps that wipe small and leaves nothing behind for a later job, whatever the job did."""
+        if self._cleaned:
+            return
+        self._cleaned = True
+        try:
+            self.broker.host_session_run(["/bin/bash", "-c", SESSION_CLEANUP], cwd=".", env={}, timeout_s=180,
+                                         share=list(self.SHARES))
+        except Exception:                                    # noqa: BLE001 (best effort: the helper's wipe follows)
+            pass
+
+
+def tidy(workdir: Path):
+    """What a job leaves in its work directory, except the log: the checkout, temp files, the home of a local run."""
+    import shutil
+    for name in ("src", "tmp", "home", "job.sh"):
+        p = workdir / name
+        try:
+            if p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p, ignore_errors=True)
+            elif p.exists() or p.is_symlink():
+                p.unlink()
+        except OSError:
+            pass
+
+
+# The account's own pass at the end of every macos/vm job (best effort; never fails the job). The work directory keeps
+# only logs/. Temp files the account made anywhere it can write, its simulators, and its VM clones go too.
+SESSION_CLEANUP = r'''
+rm -rf ./src ./tmp ./job.sh 2>/dev/null
+me="$(id -u)"
+# (the two overrides exist for the tests, which must not touch the developer's own files)
+for d in ${OARBANK_CI_SHARED_TMP-/private/tmp /private/var/tmp}; do
+  find "$d" -mindepth 1 -maxdepth 1 -user "$me" -exec rm -rf {} + 2>/dev/null
+done
+for d in "${TMPDIR:-}" "${OARBANK_CI_USER_CACHE-$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null)}"; do
+  [ -n "$d" ] && [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 ! -name 'com.apple.*' ! -name TemporaryItems -exec rm -rf {} + 2>/dev/null
+done
+if command -v xcrun >/dev/null 2>&1; then
+  xcrun simctl shutdown all >/dev/null 2>&1
+  xcrun simctl list devices -j 2>/dev/null | /usr/bin/python3 -c '
+import json,sys,subprocess
+for rt in json.load(sys.stdin).get("devices",{}).values():
+    for d in rt:
+        if d["name"].startswith("oarci-"):
+            subprocess.run(["xcrun","simctl","delete",d["udid"]],capture_output=True)
+' 2>/dev/null
+fi
+rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/CoreSimulator/Caches" 2>/dev/null
+find "$HOME/Library/Caches" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
+exit 0
+'''
 
 
 SIMULATOR_SETUP = r'''

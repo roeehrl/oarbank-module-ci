@@ -52,6 +52,8 @@ TERMINAL = {"done", "failed", "quarantined", "cancelled"}
 GIT_PREFIX = "git_"               # a git source's jobs run on git_linux, git_macos, ... (no GitHub secret needed)
 RESOLVE_STAGE = {"linux": "git_resolve", "macos": "git_resolve_mac"}
 RESOLVE_STALE_S = 1800            # a resolve campaign still open after this long no longer blocks the next poll
+LOG_KEEP = 16000                   # a job's log_tail result field (the runner sends at most this)
+HEAD_LOG_KEEP = 6000               # per job that did not pass, kept on its commit's head doc
 MAX_RESOLVES_PER_TICK = 20
 
 
@@ -414,15 +416,25 @@ def commit_tick(p: mp.CampaignTickParams, host) -> mp.CampaignTickResult:
     if not jobs or any(j.state not in TERMINAL for j in jobs):
         return mp.CampaignTickResult()
     hid = (p.campaign.get("labels") or {}).get("head")
-    results = {}
+    results, logs_ = {}, {}
     for j in jobs:
         name = (j.labels or {}).get("job", j.job_key[:8])
-        results[name] = j.fields.get("conclusion") if j.state == "done" else j.state
+        results[name] = (j.fields or {}).get("conclusion") if j.state == "done" else j.state
+        if results[name] != "success":
+            # a job that did not pass keeps its log's end next to the commit, so the console says why
+            tail = str((j.fields or {}).get("log_tail") or "")
+            if not tail and getattr(j, "result", None) is not None:
+                tail = str((j.result.payload or {}).get("log_tail") or "")
+            if not tail and j.state != "done":
+                f = getattr(j, "failure", None) or {}
+                tail = str(f.get("detail") or f.get("reason") or "")
+            if tail:
+                logs_[name] = tail[-HEAD_LOG_KEEP:]
     effects = [fx.campaign_state(p.campaign["campaign_id"], "done")]
     head = host.store_get("heads", hid) if hid else None
     if head:
         ok = all(v == "success" for v in results.values())
-        effects.append(fx.store_write("heads", hid, {**head, "state": "done", "results": results,
+        effects.append(fx.store_write("heads", hid, {**head, "state": "done", "results": results, "logs": logs_,
                                                       "ok": ok, "finished": p.now}))
     return mp.CampaignTickResult(effects=effects, message="done")
 
@@ -533,6 +545,7 @@ def evaluate(p: mp.ResultEvaluateParams) -> mp.ResultEvaluateResult:
                                    digest_version=1,
                                    fields={"conclusion": conclusion, "passed": 1.0 if conclusion == "success" else 0.0,
                                            "seconds": float(payload.get("seconds") or 0),
-                                           "node": str(payload.get("node") or "")},
+                                           "node": str(payload.get("node") or ""),
+                                           "log_tail": str(payload.get("log_tail") or "")[-LOG_KEEP:]},
                                    summary={"conclusion": conclusion})
 

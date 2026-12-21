@@ -313,3 +313,23 @@ def test_a_lost_resolve_frees_its_run_now_request():
     assert host.store_get("requests", key)["since"] == t + 5000
     host.run_tick(planner.CONTROL, t + 5000 + planner.RESOLVE_STALE_S)
     assert host.store_get("requests", key)["state"] == "failed"
+
+
+def test_a_failed_job_keeps_its_log_on_the_commit():
+    """A job that did not pass: its log's end reaches the commit's head doc (the console's only view of a git job)."""
+    ev = planner.evaluate(mp.ResultEvaluateParams(spec={}, result={"payload": {
+        "conclusion": "failure", "seconds": 3, "node": "n", "log_tail": "x" * 20000 + "error: boom"}}))
+    assert ev.fields["log_tail"].endswith("error: boom") and len(ev.fields["log_tail"]) == planner.LOG_KEEP
+    host = Host()
+    host.store[("heads", "h1")] = {"repo": "lib", "sha": A, "state": "queued"}
+    host.campaigns["c1"] = {"campaign_id": "c1", "labels": {"kind": "commit", "head": "h1"}}
+    host.jobs["k1"] = {"campaign": "c1", "state": "done", "labels": {"job": "build"},
+                       "fields": {"conclusion": "failure", "log_tail": ev.fields["log_tail"]}}
+    host.jobs["k2"] = {"campaign": "c1", "state": "done", "labels": {"job": "lint"},
+                       "fields": {"conclusion": "success", "log_tail": "fine"}}
+    host.jobs["k3"] = {"campaign": "c1", "state": "done", "labels": {"job": "old"}, "fields": {"conclusion": "failure"}}
+    host.run_tick("c1", 100.0, {"k3": {"conclusion": "failure", "log_tail": "from the result"}})
+    head = host.store_get("heads", "h1")
+    assert head["ok"] is False and head["results"] == {"build": "failure", "lint": "success", "old": "failure"}
+    assert head["logs"]["build"].endswith("error: boom") and len(head["logs"]["build"]) == planner.HEAD_LOG_KEEP
+    assert "lint" not in head["logs"] and head["logs"]["old"] == "from the result"

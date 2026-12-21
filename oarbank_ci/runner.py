@@ -24,9 +24,9 @@ import threading
 import time
 from pathlib import Path
 
-from . import VERSION, config, gitsource, github, logs, profiles, selftest
+from . import VERSION, config, gitsource, github, janitor, logs, profiles, selftest
 from .executors import (SIMULATOR_SETUP, VM_RUN, XCODE_CHECK, ContainerExecutor, HostSessionExecutor, InfraError,
-                        LocalExecutor, job_script)
+                        LocalExecutor, job_script, tidy)
 
 EXIT_OK, EXIT_JOB, EXIT_HOST, EXIT_TRANSIENT = 0, 2, 3, 75
 TAIL_EVERY_S = 30
@@ -169,15 +169,39 @@ def _iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+# Every executor a job made: run() cleans each up when the job ends, however it ends (see janitor.py for the rest).
+_EXECUTORS: list = []
+
+
+def _data_dir(workdir: Path) -> Path:
+    if os.environ.get("OARBANK_CI_LOCAL") == "1":
+        return workdir / "cache"
+    return Path(os.environ.get("OARBANK_MODULE_DATA") or workdir / "data")
+
+
 def _executor(lane: str, workdir: Path, image_ref: str | None, caches: list, cpus, mem_gb):
     if os.environ.get("OARBANK_CI_LOCAL") == "1":
-        return LocalExecutor(workdir, workdir / "cache")
-    data = Path(os.environ.get("OARBANK_MODULE_DATA") or workdir / "data")
-    if lane == "linux":
+        ex = LocalExecutor(workdir, workdir / "cache")
+    elif lane == "linux":
         if not image_ref:
             raise InfraError("ci/no_image", "the job names no image (pick a profile or set image)")
-        return ContainerExecutor(image_ref, caches, cpus, mem_gb)
-    return HostSessionExecutor(workdir, data)
+        ex = ContainerExecutor(image_ref, caches, cpus, mem_gb)
+    else:
+        ex = HostSessionExecutor(workdir, _data_dir(workdir))
+    _EXECUTORS.append(ex)
+    return ex
+
+
+def _clean_up(workdir: Path):
+    """The end of every job, on every path out of it: each executor's own cleanup, then the work directory (all of it
+    but logs/, result.json and the runner's own files)."""
+    while _EXECUTORS:
+        ex = _EXECUTORS.pop()
+        try:
+            ex.cleanup()
+        except Exception:                                    # noqa: BLE001 (cleanup never changes the job's result)
+            pass
+    tidy(workdir)
 
 
 def run_job(spec: dict, workdir: Path, out: Path) -> int:
@@ -461,12 +485,24 @@ def run(spec_path: Path, workdir: Path, out: Path) -> int:
     if spec.get("stage") == "selftest" or (spec.get("payload") or {}).get("selftest"):
         result(out, {"selftest": True, "digest": selftest.digest()})
         return EXIT_OK
-    if (spec.get("payload") or {}).get("resolve"):
-        return run_resolve(spec, workdir, out)
+    data = _data_dir(workdir)
     try:
-        return run_job(spec, workdir, out)
-    except github.GitHubError as e:
-        return fail(workdir, "ci/github", str(e), "transient", True)
+        done = janitor.sweep(data, _json_env("OARBANK_SETTINGS_FILE"))
+        if done and (done["removed"] or done["failed"]):
+            print(f"oarbank-ci: freed {done['freed_gb']} GB of old CI data: {', '.join(done['removed'][:20])}"
+                  + (f"; could not remove {', '.join(done['failed'][:10])}" if done["failed"] else ""), file=sys.stderr)
+    except Exception as e:                                   # noqa: BLE001 (housekeeping never fails a job)
+        print(f"oarbank-ci: the data sweep failed: {e}", file=sys.stderr)
+    with janitor.in_use(data):
+        try:
+            if (spec.get("payload") or {}).get("resolve"):
+                return run_resolve(spec, workdir, out)
+            try:
+                return run_job(spec, workdir, out)
+            except github.GitHubError as e:
+                return fail(workdir, "ci/github", str(e), "transient", True)
+        finally:
+            _clean_up(workdir)
 
 
 def doctor() -> int:
@@ -493,6 +529,12 @@ def doctor() -> int:
         checks.append({"name": "disk", "ok": free_gb >= 30, "detail": f"{free_gb:.0f} GB free (needs 30)"})
     except OSError:
         pass
+    js = janitor.status(data)
+    if js:
+        ago = int((time.time() - float(js.get("at") or 0)) // 60)
+        checks.append({"name": "cleanup", "ok": not js.get("failed"),
+                       "detail": (f"last sweep {ago} min ago: caches {js.get('cache_gb')} GB, freed {js.get('freed_gb')} GB"
+                                  + (f"; could not remove {', '.join(js['failed'][:5])}" if js.get("failed") else ""))[:200]})
     healthy = all(c["ok"] for c in checks)
     print(json.dumps({"runner_protocol": {"supported": [1]}, "health": "healthy" if healthy else "unhealthy",
                       "capabilities": capabilities, "attrs": {"module_version": VERSION}, "checks": checks}))

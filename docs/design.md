@@ -161,11 +161,39 @@ commit, and public repositories use containers and VMs only.
 | The watcher's node goes | Oarbank starts the watcher on another node; it rebuilds its view from GitHub. |
 | GitHub errors or rate limits | Exponential backoff up to 10 minutes, honouring `Retry-After`. |
 | A check left `queued` or `in_progress` with no live job | Concluded `cancelled` ("Lost") after its timeout plus 30 minutes; `/ci rerun` runs it again. |
-| Disk filling | Workspaces are deleted after every job; the node's doctor reports unhealthy below 30 GB free, so it takes no CI until cleaned. |
-| Simulator or VM leftovers | Per-job names (`oarci-<id>`); each job sweeps stopped leftovers. |
+| Disk filling | Every job cleans up after itself, and caches and mirrors have a budget (see [Cleanup](#cleanup)). The node's doctor reports unhealthy below 30 GB free, so it takes no CI until cleaned. |
+| Simulator or VM leftovers | Per-job names (`oarci-<id>`). Each job deletes its own at the end and sweeps stopped leftovers at the start. |
 | Wrong Xcode on a node | The job fails at once with the version the node has and the one the job asked for. |
 | A job hangs | Its timeout stops it and concludes the check `timed_out`. |
 | A newer commit | The old commit's queued jobs are cancelled and its checks concluded `cancelled` ("superseded by …"). |
+
+## Cleanup
+
+The module enforces cleanup itself; a repository's job script doesn't need to. Nothing a job leaves behind may make a
+later job fail.
+
+**After every job**, on every way out of it (pass, fail, timeout, configuration error, node problem):
+
+- The runner runs each executor's cleanup, then deletes the work directory's checkout (`src/`), temp files and any
+  generated script. Only `logs/` and the result stay, for Oarbank.
+- On the `macos` and `vm` lanes, a last step runs as the job's account before the session ends. It removes the
+  account's files in `/private/tmp`, `/private/var/tmp`, its `TMPDIR` and its user cache directory, shuts down and
+  deletes its `oarci-*` simulators, and removes DerivedData and `~/Library/Caches`. Oarbank's host-session helper
+  then kills the account's processes and wipes its home.
+- The `linux` lane runs each step in a fresh container. The `vm` lane deletes its VM clone in the job's exit trap.
+
+**What outlives a job on purpose** is each node's CI data: build caches (`cache/<name>`) and git mirrors
+(`mirrors/*.git`). Before a job, at most once an hour per node, the runner sweeps them (`oarbank_ci/janitor.py`):
+
+- It deletes mirrors that no job has fetched for `mirror_keep_days`.
+- It deletes whole cache entries, least recently used first, while the caches are over `cache_max_gb` or the disk
+  has less than `min_free_gb` free.
+- It deletes lock and temp files more than a day old.
+
+The sweep never runs while another CI job on the node is using the data. Each job holds a shared lock on
+`<data>/.inuse`, and the sweep needs that lock exclusively, so it skips when the lock is busy. A sweep stops after
+two minutes and continues next time. The node's doctor shows the last sweep under `cleanup` and reports anything it
+could not remove.
 
 ## Limits and known gaps
 
@@ -186,7 +214,8 @@ commit, and public repositories use containers and VMs only.
 | `oarbank_ci/watcher.py` | The watcher workload |
 | `oarbank_ci/planner.py`, `bin/coordinator.py` | The coordinator verbs |
 | `oarbank_ci/runner.py`, `node/runner.py` | The runner |
-| `oarbank_ci/executors.py` | Checkout, containers, host sessions, simulators, VMs |
+| `oarbank_ci/executors.py` | Checkout, containers, host sessions, simulators, VMs, per-job cleanup |
+| `oarbank_ci/janitor.py` | The per-node sweep of caches and mirrors |
 | `oarbank_ci/github.py`, `oarbank_ci/rsa.py` | GitHub REST client with ETags; App JWTs signed in pure Python |
 | `oarbank_ci/config.py`, `oarbank_ci/profiles.py`, `oarbank_ci/cron.py`, `oarbank_ci/policy.py` | The repo file, profiles, cron, trust |
 | `oarbank_ci/logs.py` | Log tails, redaction, annotations |
