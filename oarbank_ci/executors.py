@@ -239,7 +239,10 @@ class HostSessionExecutor:
     def _run(self, script: str, env: dict, log: Path, timeout_s: float, stdin: str | None = None) -> StepResult:
         start = time.time()
         rel = os.path.relpath(log, self.workdir)
-        wrapped = f'export OARBANK_CI_SRC="$PWD/src"\nexec >>{shlex.quote(rel)} 2>&1\n{script}'
+        # The job's temp files live in its work directory: always there, private to the job, and removed with it.
+        # (The session's own TMPDIR, under /var/folders, can be missing after the account's previous wipe.)
+        wrapped = (f'export OARBANK_CI_SRC="$PWD/src" TMPDIR="$PWD/tmp/"\nmkdir -p "$TMPDIR"\n'
+                   f'exec >>{shlex.quote(rel)} 2>&1\n{script}')
         r = self._call(["/bin/bash", "-c", wrapped], {**self.env_base(), **env}, timeout_s, stdin)
         if r.timed_out:
             return StepResult(None, time.time() - start)

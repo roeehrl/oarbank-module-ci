@@ -24,9 +24,9 @@ Download `ci-<version>.mfb` from the [releases](https://github.com/roeehrl/oarba
 the `oarbank` CLI reaches your coordinator:
 
 ```bash
-oarbank module install ci-0.3.5.mfb       # verifies the bundle; enables nothing
-oarbank module approve ci@0.3.5           # previews and approves its grants (below)
-oarbank module enable ci@0.3.5
+oarbank module install ci-0.3.6.mfb       # verifies the bundle; enables nothing
+oarbank module approve ci@0.3.6           # previews and approves its grants (below)
+oarbank module enable ci@0.3.6
 ```
 
 The grants you approve:

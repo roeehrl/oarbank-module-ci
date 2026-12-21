@@ -275,6 +275,7 @@ def test_host_session_executor_against_a_fake_broker(tmp_path, monkeypatch):
     assert first["argv"] == ["/usr/bin/true"] and first["share"] == ["data:cache", "data:mirrors"]
     assert job["cwd"] == "." and job["stdin"] == "k" and job["env"]["OARBANK_CI_CACHE"] == "/d/cache"
     assert "exec >>logs/job.log" in job["argv"][2] and 'OARBANK_CI_SRC="$PWD/src"' in job["argv"][2]
+    assert 'TMPDIR="$PWD/tmp/"' in job["argv"][2] and 'mkdir -p "$TMPDIR"' in job["argv"][2]
     assert ex.run("x", {"MODE": "slow"}, tmp_path / "logs" / "job.log", 1).exit_code is None
     assert len([c for c in calls if c["argv"] == ["/usr/bin/true"]]) == 1          # shared once
     with pytest.raises(executors.InfraError, match="no free host-session slot"):
