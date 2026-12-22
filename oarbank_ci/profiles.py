@@ -29,11 +29,11 @@ BUILTIN: dict[str, dict] = {
             'export PATH="$CARGO_HOME/bin:$PATH"; '
             'if ! command -v rustup >/dev/null; then curl -sSf https://sh.rustup.rs | '
             'sh -s -- -y --no-modify-path --profile minimal --default-toolchain none; fi; '
-            # a repository without a toolchain file gets stable, chosen for this job only (RUSTUP_TOOLCHAIN): the
-            # shared rustup home has no default, and setting one would change it for every other job on the node
-            'if [ ! -f rust-toolchain.toml ] && [ ! -f rust-toolchain ] && [ -z "${RUSTUP_TOOLCHAIN:-}" ]; then '
-            'export RUSTUP_TOOLCHAIN=stable; rustup toolchain list 2>/dev/null | grep -q "^stable" '
-            '|| rustup toolchain install stable --profile minimal; fi; '
+            # The node's rustup home starts with no default toolchain: make it stable, so a repository without a
+            # toolchain file builds. Toolchain files (the repository's, or a submodule's) still win over the default,
+            # which an exported RUSTUP_TOOLCHAIN would not allow.
+            'if ! rustup default >/dev/null 2>&1; then rustup default stable >/dev/null 2>&1 '
+            '|| rustup toolchain install stable --profile minimal; rustup default stable; fi; '
             + RUSTUP_FROM_TOOLCHAIN_FILE),
     },
     "rust-apple": {

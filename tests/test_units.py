@@ -302,22 +302,25 @@ def test_runner_settings_reach_nodes():
 
 
 def test_rust_on_macos_without_a_toolchain_file_uses_stable(tmp_path):
-    """The shared rustup home has no default toolchain: a repo without rust-toolchain.toml gets stable for its job."""
+    """The shared rustup home has no default toolchain: it gets stable once; toolchain files still win."""
     import subprocess
     from oarbank_ci import profiles
     cache, src, bin_ = tmp_path / "cache", tmp_path / "src", tmp_path / "cache" / "cargo" / "bin"
     bin_.mkdir(parents=True)
     src.mkdir()
-    log = tmp_path / "calls"
-    (bin_ / "rustup").write_text(f'#!/bin/sh\necho "$* [$RUSTUP_TOOLCHAIN]" >> {log}\n')
+    log, state = tmp_path / "calls", tmp_path / "default"
+    (bin_ / "rustup").write_text(
+        "#!/bin/sh\n"
+        f'echo "$* [${{RUSTUP_TOOLCHAIN:-}}]" >> {log}\n'
+        f'if [ "$1" = default ] && [ -z "$2" ]; then [ -f {state} ] && cat {state} && exit 0; exit 1; fi\n'
+        f'if [ "$1" = default ]; then echo "$2" > {state}; fi\n')
     (bin_ / "rustup").chmod(0o755)
     setup = profiles.resolve(["rust"])["host_setup"]
-    script = "set -eo pipefail\n" + "\n".join(setup) + '\necho "tc=$RUSTUP_TOOLCHAIN"\n'
-    r = subprocess.run(["/bin/bash", "-c", script], cwd=src, capture_output=True, text=True,
-                       env={"PATH": "/usr/bin:/bin", "OARBANK_CI_CACHE": str(cache)})
+    script = "set -eo pipefail\n" + "\n".join(setup) + '\necho "tc=${RUSTUP_TOOLCHAIN:-}"\n'
+    env = {"PATH": "/usr/bin:/bin", "OARBANK_CI_CACHE": str(cache)}
+    r = subprocess.run(["/bin/bash", "-c", script], cwd=src, capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr
-    assert "tc=stable" in r.stdout and "toolchain install stable --profile minimal [stable]" in log.read_text()
-    (src / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.90"\n')
-    r = subprocess.run(["/bin/bash", "-c", script], cwd=src, capture_output=True, text=True,
-                       env={"PATH": "/usr/bin:/bin", "OARBANK_CI_CACHE": str(cache)})
-    assert r.returncode == 0 and "tc=\n" in r.stdout                  # the file decides
+    assert state.read_text().strip() == "stable" and "tc=\n" in r.stdout      # no override: toolchain files win
+    calls = log.read_text()
+    r = subprocess.run(["/bin/bash", "-c", script], cwd=src, capture_output=True, text=True, env=env)
+    assert r.returncode == 0 and log.read_text().count("default stable") == calls.count("default stable")
