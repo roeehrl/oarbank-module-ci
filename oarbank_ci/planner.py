@@ -428,6 +428,12 @@ def commit_tick(p: mp.CampaignTickParams, host) -> mp.CampaignTickResult:
             if not tail and j.state != "done":
                 f = getattr(j, "failure", None) or {}
                 tail = str(f.get("detail") or f.get("reason") or "")
+            code = (j.fields or {}).get("exit_code")
+            if code is None and getattr(j, "result", None) is not None:
+                code = (j.result.payload or {}).get("exit_code")
+            if isinstance(code, int) and code >= 0:
+                # 128+N: killed by signal N (137 SIGKILL, 143 SIGTERM): says "stopped from outside" at a glance
+                tail = (tail + f"\n[exit code {code}]").lstrip("\n")
             if tail:
                 logs_[name] = tail[-HEAD_LOG_KEEP:]
     effects = [fx.campaign_state(p.campaign["campaign_id"], "done")]
@@ -546,6 +552,8 @@ def evaluate(p: mp.ResultEvaluateParams) -> mp.ResultEvaluateResult:
                                    fields={"conclusion": conclusion, "passed": 1.0 if conclusion == "success" else 0.0,
                                            "seconds": float(payload.get("seconds") or 0),
                                            "node": str(payload.get("node") or ""),
-                                           "log_tail": str(payload.get("log_tail") or "")[-LOG_KEEP:]},
+                                           "log_tail": str(payload.get("log_tail") or "")[-LOG_KEEP:],
+                                           "exit_code": payload["exit_code"] if isinstance(payload.get("exit_code"), int)
+                                           else -1},
                                    summary={"conclusion": conclusion})
 

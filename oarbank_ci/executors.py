@@ -303,6 +303,9 @@ for d in ${OARBANK_CI_SHARED_TMP-/private/tmp /private/var/tmp}; do
 done
 for d in "${TMPDIR:-}" "${OARBANK_CI_USER_CACHE-$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null)}"; do
   [ -n "$d" ] && [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 ! -name 'com.apple.*' ! -name TemporaryItems -exec rm -rf {} + 2>/dev/null
+  # TemporaryItems stays (macOS recreates it), but not what Xcode's tools leave in it (NSIRD_* folders): the
+  # account made them and may remove them, while the helper's root wipe is refused even a listing of the folder.
+  [ -n "$d" ] && [ -d "$d/TemporaryItems" ] && find "$d/TemporaryItems" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
 done
 if command -v xcrun >/dev/null 2>&1; then
   xcrun simctl shutdown all >/dev/null 2>&1

@@ -178,7 +178,8 @@ later job fail.
   generated script. Only `logs/` and the result stay, for Oarbank.
 - On the `macos` and `vm` lanes, a job's `TMPDIR` is `tmp/` in its work directory, so it always exists and goes
   with the job. A last step runs as the job's account before the session ends. It removes the
-  account's files in `/private/tmp`, `/private/var/tmp`, its `TMPDIR` and its user cache directory, shuts down and
+  account's files in `/private/tmp`, `/private/var/tmp`, its `TMPDIR` (including what Xcode's tools leave in
+  `TemporaryItems`) and its user cache directory, shuts down and
   deletes its `oarci-*` simulators, and removes DerivedData and `~/Library/Caches`. Oarbank's host-session helper
   then kills the account's processes and wipes its home.
 - The `linux` lane runs each step in a fresh container. The `vm` lane deletes its VM clone in the job's exit trap.

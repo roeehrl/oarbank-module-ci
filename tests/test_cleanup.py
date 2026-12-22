@@ -144,7 +144,7 @@ def test_session_cleanup_script_runs(tmp_path):
     (tmp_path / "logs" / "job.log").write_text("keep")
     t = tmp_path / "T"
     (t / "junk").mkdir(parents=True)
-    (t / "TemporaryItems").mkdir()
+    (t / "TemporaryItems" / "NSIRD_swift-build_x").mkdir(parents=True)
     home = tmp_path / "home"
     (home / "Library" / "Caches" / "x").mkdir(parents=True)
     shared = tmp_path / "shared-tmp"
@@ -158,6 +158,7 @@ def test_session_cleanup_script_runs(tmp_path):
     assert r.returncode == 0
     assert not (tmp_path / "src").exists() and (tmp_path / "logs" / "job.log").read_text() == "keep"
     assert not (t / "junk").exists() and (t / "TemporaryItems").exists()
+    assert list((t / "TemporaryItems").iterdir()) == []
     assert not (home / "Library" / "Caches" / "x").exists()
     assert not (shared / "mine").exists() and not (uc / "c").exists()
 

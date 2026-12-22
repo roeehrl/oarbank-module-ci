@@ -323,13 +323,15 @@ def test_a_failed_job_keeps_its_log_on_the_commit():
     host = Host()
     host.store[("heads", "h1")] = {"repo": "lib", "sha": A, "state": "queued"}
     host.campaigns["c1"] = {"campaign_id": "c1", "labels": {"kind": "commit", "head": "h1"}}
+    assert ev.fields["exit_code"] == -1
     host.jobs["k1"] = {"campaign": "c1", "state": "done", "labels": {"job": "build"},
-                       "fields": {"conclusion": "failure", "log_tail": ev.fields["log_tail"]}}
+                       "fields": {"conclusion": "failure", "log_tail": ev.fields["log_tail"], "exit_code": 137}}
     host.jobs["k2"] = {"campaign": "c1", "state": "done", "labels": {"job": "lint"},
                        "fields": {"conclusion": "success", "log_tail": "fine"}}
     host.jobs["k3"] = {"campaign": "c1", "state": "done", "labels": {"job": "old"}, "fields": {"conclusion": "failure"}}
     host.run_tick("c1", 100.0, {"k3": {"conclusion": "failure", "log_tail": "from the result"}})
     head = host.store_get("heads", "h1")
     assert head["ok"] is False and head["results"] == {"build": "failure", "lint": "success", "old": "failure"}
-    assert head["logs"]["build"].endswith("error: boom") and len(head["logs"]["build"]) == planner.HEAD_LOG_KEEP
+    assert head["logs"]["build"].endswith("error: boom\n[exit code 137]")
+    assert len(head["logs"]["build"]) == planner.HEAD_LOG_KEEP
     assert "lint" not in head["logs"] and head["logs"]["old"] == "from the result"

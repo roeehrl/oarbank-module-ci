@@ -10,7 +10,7 @@ manifest = 1
 
 [module]
 id = "dev.codonic.ci"
-version = "0.3.6"
+version = "0.3.7"
 compat = "ci1"
 publisher = "Codonic"
 license = "Apache-2.0"
@@ -225,7 +225,8 @@ fields = [
   { name = "conclusion", type = "string", ui = { column = "Conclusion" } },
   { name = "seconds", type = "number", unit = "s", ui = { column = "Time", format = ".0f", unit = "s" } },
   { name = "node", type = "string", ui = { column = "Node" } },
-  { name = "log_tail", type = "string" },          # git sources: the log's end (16 KB at most)
+  { name = "log_tail", type = "string" },
+  { name = "exit_code", type = "number" },          # -1: none (timed out, or a configuration problem)          # git sources: the log's end (16 KB at most)
 ]
 
 [goldens]
