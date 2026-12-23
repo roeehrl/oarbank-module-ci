@@ -38,7 +38,7 @@ runs:
         COSIGN_PASSWORD: ${{ inputs.cosign_password }}
       run: |
         printf '%s' "$COSIGN_KEY" > "$RUNNER_TEMP/cosign.key"
-        cosign sign --yes --tlog-upload=false --key "$RUNNER_TEMP/cosign.key" "${{ steps.ref.outputs.ref }}"
+        cosign sign --yes --use-signing-config=false --tlog-upload=false --key "$RUNNER_TEMP/cosign.key" "${{ steps.ref.outputs.ref }}"
         rm -f "$RUNNER_TEMP/cosign.key"
         cosign verify --insecure-ignore-tlog --key keys/images.pub "${{ steps.ref.outputs.ref }}" >/dev/null
         echo "- \`${{ inputs.name }}\`: \`${{ steps.ref.outputs.ref }}\`" >> "$GITHUB_STEP_SUMMARY"
