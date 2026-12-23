@@ -7,7 +7,7 @@ Not on GitHub, or don't want a GitHub App? Do steps 1, 4 and 6 here, then follow
 
 ## What you need
 
-- **An Oarbank fleet**: a coordinator and at least one node, core 2.12 or later.
+- **An Oarbank fleet**: a coordinator and at least one node, core 2.14 or later.
   [Install Oarbank](https://docs.codonic.dev/oarbank/get-started) if you have not.
 - **For the `linux` lane**: a container runtime on the nodes that should run Linux jobs (Docker, Colima on macOS, or
   Podman), switched on for Oarbank (`oarbank settings set containers on_demand --node <node>`). Apple Silicon Macs
@@ -24,9 +24,9 @@ Download `ci-<version>.mfb` from the [releases](https://github.com/roeehrl/oarba
 the `oarbank` CLI reaches your coordinator:
 
 ```bash
-oarbank module install ci-0.3.7.mfb       # verifies the bundle; enables nothing
-oarbank module approve ci@0.3.7           # previews and approves its grants (below)
-oarbank module enable ci@0.3.7
+oarbank module install ci-0.4.0.mfb       # verifies the bundle; enables nothing
+oarbank module approve ci@0.4.0           # previews and approves its grants (below)
+oarbank module enable ci@0.4.0
 ```
 
 The grants you approve:
@@ -134,7 +134,16 @@ so it takes three steps from you:
    oarbank host-session assign <node> ci
    ```
 
-Until then, `macos` jobs wait. `oarbank explain` names the reason (`HOST_SESSION_NOT_ASSIGNED`, `_POOL_MISSING`,
+**For jobs with a `guest_run`** (Mac app and UI tests), also build the macOS guest image `xcode` on the Mac, from its
+own Xcode. It needs Apple silicon and macOS 27 or later:
+
+```bash
+sudo oarbank-node macos-guest build xcode
+```
+
+Such jobs wait (`MACOS_GUEST_IMAGE_MISSING`) until a node has the image. Other `macos` jobs don't need it.
+
+Until the pool is assigned, `macos` jobs wait. `oarbank explain` names the reason (`HOST_SESSION_NOT_ASSIGNED`, `_POOL_MISSING`,
 `_BUSY` …). You can turn host sessions off everywhere at once with the `host_sessions` setting.
 
 ## 7. Add a repository

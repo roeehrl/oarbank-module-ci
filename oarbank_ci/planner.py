@@ -44,6 +44,8 @@ LANE_STAGE = {"linux": "linux", "macos": "macos", "vm": "vm"}
 # quiet jobs go to run-to-completion stages: admitted only at full speed, never slowed, released and requeued if
 # host protection has to act (core 2.12)
 QUIET_STAGE = {"linux": "linux_quiet", "macos": "macos_quiet"}
+# jobs with a guest_run reserve one of a Mac's two macOS guests as well (core 2.14); no other job does
+GUEST_STAGE = {"macos": "macos_guest"}
 DEFAULT_RESOURCES = {"linux": (4.0, 6.0), "macos": (4.0, 8.0), "vm": (4.0, 10.0)}
 HOST_SESSION_LANES = ("macos", "vm")
 KEEP_DAYS = 30
@@ -53,7 +55,8 @@ GIT_PREFIX = "git_"               # a git source's jobs run on git_linux, git_ma
 RESOLVE_STAGE = {"linux": "git_resolve", "macos": "git_resolve_mac"}
 RESOLVE_STALE_S = 1800            # a resolve campaign still open after this long no longer blocks the next poll
 LOG_KEEP = 16000                   # a job's log_tail result field (the runner sends at most this)
-HEAD_LOG_KEEP = 6000               # per job that did not pass, kept on its commit's head doc
+HEAD_LOG_KEEP = 16000              # per job that did not pass, kept on its commit's head doc
+HEAD_LOGS_MAX = 100000             # all of them together (a store document holds at most 256 KiB)
 MAX_RESOLVES_PER_TICK = 20
 
 
@@ -71,6 +74,16 @@ def ref_key(repo: str, event: str, where: str) -> str:
 
 def where_of(doc: dict) -> str:
     return f"pr/{doc['pr']}" if doc.get("pr") else f"branch/{doc.get('ref', '')}"
+
+
+def _mode(v) -> int:
+    """A reported job's mode (config.Job.mode): 0 plain, 1 quiet, 2 with a macOS guest."""
+    n = int(v or 0)
+    return n if n in (0, 1, 2) else 0
+
+
+def stage_for(lane: str, mode: int) -> str:
+    return {1: QUIET_STAGE, 2: GUEST_STAGE}.get(mode, LANE_STAGE).get(lane, LANE_STAGE[lane])
 
 
 def job_key_for(head: dict, job: str, stage: str) -> str:
@@ -93,7 +106,7 @@ def _clean_head(data: dict) -> dict | None:
             name, lane, timeout_s, quiet, cpu, mem = j
             if lane not in LANES:
                 return None
-            jobs.append([str(name), lane, int(timeout_s), int(bool(quiet)), float(cpu or 0), float(mem or 0)])
+            jobs.append([str(name), lane, int(timeout_s), _mode(quiet), float(cpu or 0), float(mem or 0)])
         checks = {str(k): int(v) for k, v in (data.get("checks") or {}).items()}
         return {"repo": repo, "sha": sha, "event": event, "ref": str(data.get("ref", "")),
                 "pr": int(data["pr"]) if data.get("pr") else None, "private": bool(data.get("private")),
@@ -129,7 +142,7 @@ def on_report(p: mp.WorkloadReportParams) -> mp.WorkloadReportResult:
                 key = hashlib.sha256(f"{repo}\0{name}".encode()).hexdigest()[:32]
                 effects.append(fx.store_write("schedules", key, {
                     "repo": repo, "job": str(name), "expr": expr, "lane": lane, "timeout_s": int(timeout_s),
-                    "quiet": int(bool(quiet)), "ref": str(e.data.get("ref", "")), "sha": str(e.data.get("sha", "")),
+                    "quiet": _mode(quiet), "ref": str(e.data.get("ref", "")), "sha": str(e.data.get("sha", "")),
                     "private": bool(e.data.get("private")), "installation": int(e.data.get("installation") or 0),
                     "at": e.t}))
                 kept += 1
@@ -167,18 +180,18 @@ def plan_head(hid: str, head: dict, settings: dict) -> list[mp.Effect]:
         return [fx.store_write("heads", hid, {**head, "state": "done", "campaign": None, "summary": "config error"})]
     items = []
     source = head.get("source") or ""
-    for name, lane, timeout_s, quiet, cpu, mem in head["jobs"]:
-        stage = QUIET_STAGE.get(lane, LANE_STAGE[lane]) if quiet else LANE_STAGE[lane]
+    for name, lane, timeout_s, mode, cpu, mem in head["jobs"]:
+        stage, quiet = stage_for(lane, mode), mode == 1
         if source:
             stage = GIT_PREFIX + stage
         spec = {"repo": head["repo"], "sha": head["sha"], "ref": head["ref"], "pr": head["pr"], "event": head["event"],
                 "job": name, "lane": lane, "private": head["private"], "installation": head["installation"],
                 "check_run_id": head["checks"].get(name), "head_repo": head.get("head_repo"),
-                "quiet": bool(quiet), "nonce": head.get("nonce", "")}
+                "quiet": quiet, "nonce": head.get("nonce", "")}
         if source:
             spec["source"] = source
         items.append(fx.job(job_key_for(head, name, stage), spec, stage=stage,
-                            resources=resources_for(lane, cpu, mem, bool(quiet), settings),
+                            resources=resources_for(lane, cpu, mem, quiet, settings),
                             timeout_s=int(timeout_s) + (300 if quiet else 600),   # room for checkout and teardown
                             priority=PRIORITY[head["event"]], name=f"{head['repo']}@{head['sha'][:7]} {name}"[:120],
                             labels={"repo": head["repo"], "sha": head["sha"], "job": name, "lane": lane}))
@@ -334,7 +347,7 @@ def resolve_tick(p: mp.CampaignTickParams, host) -> mp.CampaignTickResult:
     for h in payload.get("heads") or []:
         try:
             ref, sha, event = str(h["ref"]), str(h["sha"]), str(h["event"])
-            jobs_ = [[str(n), lane, int(t), int(bool(q)), float(c or 0), float(m or 0)]
+            jobs_ = [[str(n), lane, int(t), _mode(q), float(c or 0), float(m or 0)]
                      for n, lane, t, q, c, m in h.get("jobs") or [] if lane in LANES]
         except (KeyError, TypeError, ValueError):
             continue
@@ -373,7 +386,7 @@ def resolve_tick(p: mp.CampaignTickParams, host) -> mp.CampaignTickResult:
             old = _plain(host.store_get("schedules", key))
             effects.append(fx.store_write("schedules", key, {
                 **old, "repo": name, "source": name, "job": str(job), "expr": expr, "lane": lane,
-                "timeout_s": int(timeout_s), "quiet": int(bool(quiet)), "ref": doc.get("default_branch", ""),
+                "timeout_s": int(timeout_s), "quiet": _mode(quiet), "ref": doc.get("default_branch", ""),
                 "sha": (doc.get("branches") or {}).get(doc.get("default_branch", ""), ""), "private": True,
                 "installation": 0, "at": p.now}))
         for old in host.store_query("schedules", where={"source": name}, limit=100):
@@ -436,6 +449,9 @@ def commit_tick(p: mp.CampaignTickParams, host) -> mp.CampaignTickResult:
                 tail = (tail + f"\n[exit code {code}]").lstrip("\n")
             if tail:
                 logs_[name] = tail[-HEAD_LOG_KEEP:]
+    if logs_:
+        each = min(HEAD_LOG_KEEP, HEAD_LOGS_MAX // len(logs_))
+        logs_ = {k: v[-each:] for k, v in logs_.items()}
     effects = [fx.campaign_state(p.campaign["campaign_id"], "done")]
     head = host.store_get("heads", hid) if hid else None
     if head:

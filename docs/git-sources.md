@@ -99,7 +99,7 @@ differences:
 - **A broken `.oarbank/ci.toml`** shows as a commit whose state is `done` with a "config error" summary that lists
   the problems.
 
-Oarbank runs git jobs on their own stages: `git_linux`, `git_macos`, `git_vm` and the quiet `git_linux_quiet` and
+Oarbank runs git jobs on their own stages: `git_linux`, `git_macos`, `git_macos_guest`, `git_vm` and the quiet `git_linux_quiet` and
 `git_macos_quiet`, plus `git_resolve` and `git_resolve_mac` for the lookups. They need the same nodes as the GitHub
 stages (a container runtime, or a host session on a Mac). The only difference is the secret they wait for.
 

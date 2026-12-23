@@ -28,6 +28,9 @@ NETWORK_REFUSALS = {
 }
 
 
+GUEST_IMAGE = "xcode"             # the one macOS guest image the manifest names; the owner builds it on each Mac
+
+
 class InfraError(RuntimeError):
     """The node couldn't run the step (not the job's fault): the runner exits 75 so Oarbank retries elsewhere."""
 
@@ -125,6 +128,14 @@ class LocalExecutor:
     def run(self, script: str, env: dict, log: Path, timeout_s: float, stdin: str | None = None) -> StepResult:
         return self._run(script, env, log, timeout_s, stdin)
 
+    def run_guest(self, script: str, env: dict, log: Path, timeout_s: float) -> StepResult:
+        """No virtual machine here: the same script and variables, on this machine."""
+        dirs = {"OARBANK_WORK": self.workdir, "OARBANK_SCRATCH": self.workdir / "guest-scratch",
+                "OARBANK_OUT": self.workdir / "guest-out"}
+        for d in dirs.values():
+            d.mkdir(exist_ok=True)
+        return self._run(script, {**env, **{k: str(v) for k, v in dirs.items()}}, log, timeout_s)
+
     def cleanup(self):
         tidy(self.workdir)
 
@@ -204,6 +215,8 @@ class HostSessionExecutor:
         "host_session_unsupported": "this node cannot run host sessions",
         "host_session_unavailable": "no free host-session slot on this node",
         "network_disabled": "the owner turned open networking off on this node (oarbank open-network resume)",
+        "guest_image_missing": f"this node has no macOS guest image named {GUEST_IMAGE}",
+        "guest_unavailable": "the macOS guest did not start, or ended before its command did",
     }
 
     def __init__(self, workdir: Path, data_dir: Path):
@@ -264,6 +277,33 @@ class HostSessionExecutor:
     def run(self, script: str, env: dict, log: Path, timeout_s: float, stdin: str | None = None) -> StepResult:
         return self._run(script, env, log, timeout_s, stdin)
 
+    def run_guest(self, script: str, env: dict, log: Path, timeout_s: float) -> StepResult:
+        """The job's guest_run: in a fresh macOS virtual machine with a logged-in desktop (core 2.14), which has a copy
+        of the work directory and none of the node's caches. Its files don't come back, so its output is streamed into
+        the log here, as it arrives."""
+        start = time.time()
+        # DEVELOPER_DIR names the node's Xcode; the guest has its own, already selected.
+        genv = {"CI": "true", "OARBANK_CI": "1", "LANG": "en_US.UTF-8",
+                **{k: v for k, v in env.items() if k != "DEVELOPER_DIR"}}
+        wrapped = f'exec 2>&1\nexport OARBANK_CI_SRC="$OARBANK_WORK/src"\n{script}'
+        with open(log, "a", encoding="utf-8") as f:
+            def write(_stream, text):
+                f.write(text)
+                f.flush()
+
+            f.write(f"\n::: macOS guest ({GUEST_IMAGE})\n")
+            f.flush()
+            try:
+                r = self.broker.host_session_run(["/bin/bash", "-c", wrapped], env=genv, timeout_s=timeout_s,
+                                                 guest=GUEST_IMAGE, on_output=write)
+            except self.broker.BrokerError as e:
+                raise InfraError(f"ci/{e.code}", self.REFUSALS.get(e.code, e.detail)) from None
+            g = r.guest or {}
+            f.write(f"\n::: guest: macOS {g.get('macos', '?')}, Xcode {g.get('xcode', '?')}, build {g.get('build', '?')}\n")
+        if r.timed_out:
+            return StepResult(None, time.time() - start)
+        return StepResult(r.exit_code if r.exit_code is not None else 128 + (r.signal or 9), time.time() - start)
+
     def cleanup(self):
         """Run as the account before the lease ends: remove what the job left in the work directory and outside the
         home (temp files, simulators). The helper then kills the account's processes and wipes its home; doing the
@@ -281,7 +321,7 @@ class HostSessionExecutor:
 def tidy(workdir: Path):
     """What a job leaves in its work directory, except the log: the checkout, temp files, the home of a local run."""
     import shutil
-    for name in ("src", "tmp", "home", "job.sh"):
+    for name in ("src", "tmp", "home", "job.sh", "guest-out", "guest-scratch"):
         p = workdir / name
         try:
             if p.is_dir() and not p.is_symlink():

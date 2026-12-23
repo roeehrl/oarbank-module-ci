@@ -10,7 +10,7 @@ manifest = 1
 
 [module]
 id = "dev.codonic.ci"
-version = "0.3.7"
+version = "0.4.0"
 compat = "ci1"
 publisher = "Codonic"
 license = "Apache-2.0"
@@ -19,7 +19,7 @@ stability = "experimental"
 description = "Self-hosted CI for git repositories: GitHub (results as checks) or any git server"
 
 [requires]
-core = ">=2.12,<3"
+core = ">=2.14,<3"
 platforms = ["darwin-arm64", "darwin-amd64", "linux-arm64", "linux-amd64"]
 module_protocol = [1]
 runner_protocol = [1]
@@ -96,6 +96,17 @@ exclusive = "timing"
 retry = { max_attempts = 3 }
 requires = { resources = { cpu = 4, mem_gb = 8 }, pools = { host_session = 1 }, platforms = ["darwin-arm64", "darwin-amd64"] }
 
+# Jobs with a `guest_run`: the build in a host session, then the tests in a macOS guest with a desktop. A virtual
+# machine cannot be paused, hence run-to-completion. mem_gb is the guest's memory plus 2 GB; cpu is its cores.
+[[stages]]
+name = "macos_guest"
+determinism = "none"
+secrets = ["github_app_key"]
+timeout_s = 7200
+run_to_completion = true
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 6, mem_gb = 10 }, pools = { host_session = 1, macos_guest = 1 }, platforms = ["darwin-arm64"] }
+
 # Git sources (no GitHub): the same lanes on stages that need the secret git_credentials instead of the GitHub key
 # (a job waits until every secret its stage lists is set; set git_credentials to "none" for public repositories).
 # The resolve stages list a source's branches and read .oarbank/ci.toml at new commits: from a build container
@@ -161,6 +172,15 @@ exclusive = "timing"
 retry = { max_attempts = 3 }
 requires = { resources = { cpu = 4, mem_gb = 8 }, pools = { host_session = 1 }, platforms = ["darwin-arm64", "darwin-amd64"] }
 
+[[stages]]
+name = "git_macos_guest"
+determinism = "none"
+secrets = ["git_credentials"]
+timeout_s = 7200
+run_to_completion = true
+retry = { max_attempts = 3 }
+requires = { resources = { cpu = 6, mem_gb = 10 }, pools = { host_session = 1, macos_guest = 1 }, platforms = ["darwin-arm64"] }
+
 [[workloads]]
 name = "watcher"
 exec = ["python", "-I", "{bundle}/node/watcher.py"]
@@ -196,7 +216,8 @@ contract = 1
 # the Virtualization framework need it): the highest-trust grant, approved per module digest and assigned per node.
 # Create the pool on each Mac: sudo oarbank-node host-session-pool create oarbank-ci --slots 2
 # Open network: those jobs fetch toolchains and dependencies, like the build containers.
-host_session = { pool = "oarbank-ci", network = "open" }
+# Jobs with a guest_run also use a fresh macOS virtual machine, from the image "xcode" the owner builds on the Mac.
+host_session = { pool = "oarbank-ci", network = "open", guests = ["xcode"] }
 # The runner and the watcher talk only to GitHub's API, through the agent's allowlist proxy. Build containers get open
 # network (they fetch toolchains and dependencies): a separate grant you approve as full trust, and can switch off per
 # node or fleet (`oarbank open-network ...`). GitHub Enterprise Server needs its host here instead (rebuild the bundle).

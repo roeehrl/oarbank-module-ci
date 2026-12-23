@@ -45,14 +45,15 @@ never guesses what you meant.
 | `name` | string | (required) | The check's name. Lowercase letters, digits, `.`, `_`, `-`; at most 64; unique; `config` is reserved. |
 | `lane` | `linux`, `macos`, `vm` | (required) | Where it runs (see Lanes). |
 | `run` | string | (required) | The command, run by `bash` with `-e -o pipefail` in the checkout. Several lines are fine. |
-| `timeout` | duration | `"60m"` | `90`, `"45m"`, `"2h"`; at most 6 h. On timeout the job is stopped and the check concludes `timed_out`. |
+| `guest_run` | string | none | `macos` only: a second command, run after `run` succeeds, in a fresh macOS virtual machine with a logged-in desktop. For Mac tests that launch an app, and UI tests ([below](#tests-that-need-a-desktop-guest_run)). |
+| `timeout` | duration | `"60m"` | `90`, `"45m"`, `"2h"`; at most 6 h (110 minutes with `guest_run`, which it covers too). On timeout the job is stopped and the check concludes `timed_out`. |
 | `on` | list | `["pull_request", "push", "manual"]` | Events that run the job. Also `schedule`. A job with `schedule` defaults to `["schedule"]`. |
 | `schedule` | cron | none | Five fields, UTC: minute hour day-of-month month day-of-week; names (`mon`, `jan`) allowed. Runs once per matching minute on the newest commit of the first branch in `branches`. Missed slots are not caught up. |
 | `profiles` | list | `[]` | Profiles for this job, after the top-level ones. |
 | `env` | table | `{}` | Variables for this job, over the top-level ones. |
 | `image` | string | the profiles' | `linux` only: an image name from the `images` setting (`base`, `rust`, `android`, `node`, `python`, or yours). |
 | `xcode` | string | any | `macos`/`vm`: the Xcode the job needs: `"16.2"` (that version, any patch), `">=16, <17"`. A node with another Xcode fails the job with a message that says which it has. |
-| `simulator` | string | none | `macos`: a device type (`"iPhone 16"`, `"iPad Pro 13-inch (M4)"`). The job gets a fresh simulator of that type, booted, in `$OARBANK_CI_SIMULATOR_ID`; it is deleted afterwards. |
+| `simulator` | string | none | `macos`: a device type (`"iPhone 16"`, `"iPad Pro 13-inch (M4)"`). The job gets a fresh simulator of that type, booted, in `$OARBANK_CI_SIMULATOR_ID`; it is deleted afterwards. With `guest_run`, the simulator is in the guest, and only `guest_run` sees it. |
 | `quiet` | boolean | `false` | For tests with real-time deadlines (`linux` and `macos`, at most 25 minutes). The job runs to completion at full speed or not at all: Oarbank starts it only where host protection limits nothing, never slows it while it runs, and if protection has to act (someone started working on the machine) stops it and runs it again elsewhere instead of letting it fail on a missed deadline. It also reserves `quiet_cpu` cores and runs one at a time per node, so other CI jobs don't share its machine. |
 | `cpu` | number | lane default | Cores the job reserves (0.5–64). On Oarbank core before 2.13.2, `macos` and `vm` jobs reserve their lane default (4 cores; 8 GB, or 10 GB for `vm`) whatever this says. |
 | `mem_gb` | number | lane default | Memory the job reserves, in GB (0.25–256). Same limit as `cpu` for `macos` and `vm` jobs. |
@@ -65,6 +66,40 @@ never guesses what you meant.
 | `linux` | A fresh container per job from a signed, digest-pinned image, through Oarbank's container broker. Caches (cargo, npm, gradle, uv) persist per node. | Rust, Android, Node, Python, anything Linux |
 | `macos` | A host session: a dedicated non-admin account on a Mac, with its own launchd user domain, a fresh home and workspace. | Xcode, SwiftPM, the iOS Simulator, macOS-only Rust targets |
 | `vm` | A throwaway macOS VM cloned from a golden image ([vm-lane.md](vm-lane.md)), deleted after the job. | GUI and screen-capture tests, anything that needs a clean or signed-in machine |
+
+### Tests that need a desktop: `guest_run`
+
+A `macos` job runs as an account that never logs in, so these fail or hang there: `xcodebuild test` for a Mac
+destination, Mac tests that launch their app, Mac UI tests, and tests that read the display or post key events.
+Unit tests on a booted simulator work in `run`.
+
+Build in `run`, then test in `guest_run`:
+
+```toml
+[[job]]
+name = "ui"
+lane = "macos"
+xcode = ">=27.1"
+simulator = "iPad Pro 13-inch (M5)"      # made in the guest
+timeout = "60m"
+run = """
+xcodebuild build-for-testing -scheme AppUITests -destination "generic/platform=iOS Simulator" -derivedDataPath build
+"""
+guest_run = """
+xcodebuild test-without-building -xctestrun build/Build/Products/AppUITests_*.xctestrun \\
+  -destination "platform=iOS Simulator,id=$OARBANK_CI_SIMULATOR_ID"
+"""
+```
+
+- The guest starts with a copy of the job's checkout, build products included. It has the Xcode and simulator runtimes
+  of its image, not the node's, and none of the node's caches or Homebrew tools. Profiles don't apply there.
+- The copy includes everything in the checkout, so delete large intermediates at the end of `run`, or keep derived data
+  in `$OARBANK_CI_CACHE` and copy only the products.
+- Nothing comes back from the guest except its output, which goes into the job's log, and its exit code.
+- `timeout` covers both commands. If `run` fails, `guest_run` doesn't start.
+- The job reserves 6 cores and 10 GB (an 8 GB guest), whatever `cpu` and `mem_gb` say. A Mac runs at most two at once.
+- A virtual machine can't be paused. Such a job starts only when host protection isn't limiting the Mac, and if
+  someone needs the machine, it is stopped and starts over later. Keep it short, and keep other work in another job.
 
 ### What a job sees
 

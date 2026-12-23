@@ -271,3 +271,15 @@ def test_invalid_config_on_default_branch_gets_a_config_check(world):
     gh.commit("o/app", SHA1, {".oarbank/ci.toml": "version = 2"}, branch="main")
     w.poll_once()
     assert [(r["name"], r["conclusion"]) for r in gh.runs_for("o/app", SHA1)] == [("config", "failure")]
+
+
+def test_watcher_says_when_the_app_sees_no_repository(world):
+    """An App that was created but never installed polls without errors: the health line must say why nothing runs."""
+    gh, _, w, _ = world
+    logged = []
+    w.log = logged.append
+    for full in list(gh.repos):
+        del gh.repos[full]
+    w.poll_once()
+    w.poll_once()
+    assert w.repos_seen == 0 and len([m for m in logged if "sees no repositories" in m]) == 1

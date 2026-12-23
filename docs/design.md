@@ -126,6 +126,7 @@ GitHub stages list `github_app_key`, so a fleet without a GitHub App would wait 
 |---|---|---|
 | `linux` | Oarbank's container broker: a fresh container per job from a digest-pinned, signed image; the checkout, a log directory and named caches mounted | Container; no secrets |
 | `macos` | An Oarbank **host session**: the job runs as a dedicated, non-admin account from a pool the owner provisions, in that account's launchd user domain, with a fresh home and workspace; every process of the account is ended afterwards | Separate account; per-job simulator, deleted after |
+| `macos` with `guest_run` | The build in a host session as above, then the tests through the same broker call with `guest = "xcode"`: a fresh macOS VM with a desktop, made from an image the owner built on that Mac (core 2.14) | Whole VM for the tests, deleted with the attempt |
 | `vm` | From a host session: clone a golden Lume image, boot it, run over SSH, delete the clone ([vm-lane.md](vm-lane.md)) | Whole VM per job |
 
 Xcode, `simctl` and the Virtualization framework cannot run inside Oarbank's module sandbox (it denies the XPC and
@@ -143,6 +144,9 @@ tests, VM tooling), which is why they belong in the core rather than in a helper
   stages (`linux_quiet`, `macos_quiet`): admitted only where host protection limits nothing, never slowed while they
   run, and released and requeued (uncharged) if protection has to act, rather than report a deadline miss that was not
   the code's fault. One runs at a time per node (`exclusive = "timing"`), and each reserves `quiet_cpu` cores.
+- **Guest jobs** (`guest_run`) run on stages of their own (`macos_guest`, `git_macos_guest`), the only ones that reserve
+  a `macos_guest`: a Mac has two, and no other job should wait for one. They are run-to-completion, since a virtual
+  machine cannot be paused.
 - **Schedules** fire once per matching minute (UTC), on the newest commit of the repository's first configured
   branch; missed slots are not caught up.
 
@@ -163,6 +167,8 @@ commit, and public repositories use containers and VMs only.
 | A check left `queued` or `in_progress` with no live job | Concluded `cancelled` ("Lost") after its timeout plus 30 minutes; `/ci rerun` runs it again. |
 | Disk filling | Every job cleans up after itself, and caches and mirrors have a budget (see [Cleanup](#cleanup)). The node's doctor reports unhealthy below 30 GB free, so it takes no CI until cleaned. |
 | Simulator or VM leftovers | Per-job names (`oarci-<id>`). Each job deletes its own at the end and sweeps stopped leftovers at the start. |
+| A macOS guest doesn't start, or its image is gone | The job is requeued and runs again, here or on another node. |
+| The App is installed on no repository | The watcher's health says "the App sees no repositories". |
 | Wrong Xcode on a node | The job fails at once with the version the node has and the one the job asked for. |
 | A job hangs | Its timeout stops it and concludes the check `timed_out`. |
 | A newer commit | The old commit's queued jobs are cancelled and its checks concluded `cancelled` ("superseded by …"). |
@@ -206,8 +212,8 @@ could not remove.
   flow that a person starts is a separate design.
 - **Git sources** have no pull requests, and each look for new commits is a small job in its own campaign, which shows
   up in the console's history.
-- GUI-dependent work in host sessions (UI tests, screen capture, and possibly Virtualization.framework VMs) is
-  unverified: a pooled account is never logged in.
+- A host session is never logged in, so work that needs a desktop uses `guest_run`. Files a guest makes (result bundles,
+  screenshots) are not kept, only its output.
 
 ## Code map
 

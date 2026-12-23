@@ -295,16 +295,18 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
            "OARBANK_CI_PR": str(p.get("pr") or ""), "OARBANK_CI_JOB": job_name,
            "OARBANK_CI_JOB_ID": os.environ.get("OARBANK_ATTEMPT_ID", str(int(started)))[-12:]}
     setup = list(prof["setup"] if lane == "linux" else prof["host_setup"])
+    guest_setup: list[str] = []
     if lane == "macos":
         dev = _tool_path("xcode")
         if dev:
             env["DEVELOPER_DIR"] = str(Path(dev).parent.parent) if dev.endswith("xcodebuild") else dev
         if job.simulator:
             env["OARBANK_CI_SIMULATOR_TYPE"] = job.simulator
-            setup.insert(0, SIMULATOR_SETUP)
+            (guest_setup if job.guest_run else setup).insert(0, SIMULATOR_SETUP)    # where the tests are
         if job.xcode:
             env["OARBANK_CI_XCODE"] = job.xcode
             setup.insert(0, XCODE_CHECK)
+            guest_setup.insert(0, XCODE_CHECK)                  # the guest's image has an Xcode of its own
     script = job_script(setup, job.run)
     stdin = None
     if lane == "vm":
@@ -330,6 +332,9 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
     threading.Thread(target=tail_loop, daemon=True).start()
     try:
         r = ex.run(script, env, log, job.timeout_s, stdin=stdin)
+        if job.guest_run and r.exit_code == 0:
+            left = max(1.0, job.timeout_s - r.seconds)           # one timeout for both halves
+            r = ex.run_guest(job_script(guest_setup, job.guest_run), env, log, left)
     except InfraError as e:
         stop.set()
         rep.requeue(e.detail[:200])
@@ -456,7 +461,7 @@ def run_resolve(spec: dict, workdir: Path, out: Path) -> int:
             h["jobs"] = [j.compact() for j in jobs]
             if b == default and not p.get("manual"):
                 extra["patterns"] = list(cfg.branches)
-                extra["schedules"] = [[j.name, j.schedule, j.lane, j.timeout_s, int(j.quiet)]
+                extra["schedules"] = [[j.name, j.schedule, j.lane, j.timeout_s, j.mode]
                                       for j in cfg.jobs if j.schedule][:32]
         except config.ConfigError as e:
             h["config_error"] = "; ".join(e.problems)[:1000]

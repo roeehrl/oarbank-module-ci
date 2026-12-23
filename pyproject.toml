@@ -1,6 +1,6 @@
 [project]
 name = "oarbank-ci"
-version = "0.3.7"
+version = "0.4.0"
 description = "Self-hosted CI for GitHub repositories on the machines you own, as an Oarbank module"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -14,7 +14,7 @@ dev = ["pytest>=8", "oarbank-sdk"]
 oarbank-ci-setup = "oarbank_ci.setup:main"
 
 [tool.uv.sources]
-oarbank-sdk = { git = "https://github.com/roeehrl/oarbank-sdk", tag = "v1.9.0" }
+oarbank-sdk = { git = "https://github.com/roeehrl/oarbank-sdk", tag = "v1.10.0" }
 
 [build-system]
 requires = ["hatchling>=1.25"]

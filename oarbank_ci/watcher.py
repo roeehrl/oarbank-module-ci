@@ -65,6 +65,9 @@ class Tracked:
     timeouts: dict = field(default_factory=dict)   # job -> timeout_s
 
 
+NO_REPOS = "the App sees no repositories: install it on them on GitHub (and check the setting repos)"
+
+
 class Watcher:
     def __init__(self, app: github.App, settings: Settings, report, log=print, clock=time.time):
         self.app, self.s, self.report, self.log, self.clock = app, settings, report, log, clock
@@ -72,9 +75,11 @@ class Watcher:
         self.seen: set[tuple] = set()               # (repo, event, where, sha)
         self.comments_since: dict[str, str] = {}    # repo -> ISO time
         self.schedules: dict[str, str] = {}         # repo -> last reported schedules digest
+        self.repos_seen: int | None = None          # repositories the last pass could see (None: no pass yet)
 
     # ---- one pass ------------------------------------------------------------------------------------------------
     def poll_once(self):
+        count = 0
         for inst in self.app.installations():
             iid = int(inst["id"])
             http = github.Http(self.app.token(iid), self.s.api, self.app.opener)
@@ -84,12 +89,16 @@ class Watcher:
                     continue
                 if self.s.repos and full not in self.s.repos:
                     continue
+                count += 1
                 try:
                     self.poll_repo(http, iid, repo)
                 except github.GitHubError as e:
                     if e.transient:
                         raise
                     self.log(f"{full}: {e}")
+        if count != self.repos_seen:
+            self.log(f"watching {count} repositories" if count else NO_REPOS)
+        self.repos_seen = count
 
     def poll_repo(self, http: github.Http, iid: int, repo: dict):
         full, private, default = repo["full_name"], bool(repo.get("private")), repo.get("default_branch") or "main"
@@ -264,7 +273,7 @@ class Watcher:
 
     # ---- schedules and comments ------------------------------------------------------------------------------------
     def report_schedules(self, full, private, iid, ref, sha, cfg: config.Config):
-        jobs = [[j.name, j.schedule, j.lane, j.timeout_s, int(j.quiet)] for j in cfg.jobs if j.schedule]
+        jobs = [[j.name, j.schedule, j.lane, j.timeout_s, j.mode] for j in cfg.jobs if j.schedule]
         if not policy.lane_allowed(private, "macos", self.s.public_lanes):
             jobs = [j for j in jobs if policy.lane_allowed(private, j[2], self.s.public_lanes)]
         digest = json.dumps([jobs, sha])
@@ -358,7 +367,7 @@ def run() -> int:
             try:
                 w.poll_once()
                 backoff = settings.poll_s
-                st.set(True, f"polled at {now_iso()}")
+                st.set(True, f"polled at {now_iso()}: " + (f"{w.repos_seen} repositories" if w.repos_seen else NO_REPOS))
                 wl.progress("poll")
             except github.GitHubError as e:
                 backoff = min(600.0, max(backoff * 2, e.retry_after or 0))

@@ -30,7 +30,8 @@ DURATION = re.compile(r"^(\d+)(s|m|h)?$")
 MAX_JOBS = 64
 DEFAULT_TIMEOUT_S = 3600
 MAX_TIMEOUT_S = 6 * 3600
-QUIET_MAX_TIMEOUT_S = 25 * 60       # run-to-completion stages allow 30 min, checkout included
+QUIET_MAX_TIMEOUT_S = 25 * 60       # the quiet stages allow 30 min, checkout included
+GUEST_MAX_TIMEOUT_S = 110 * 60      # the guest stages allow 2 h, checkout included
 
 
 class ConfigError(ValueError):
@@ -53,13 +54,19 @@ class Job:
     xcode: str | None = None          # macos/vm: a version constraint, e.g. "27.2" or ">=27, <28"
     simulator: str | None = None      # macos: a device type for a fresh per-job simulator
     quiet: bool = False               # real-time deadlines: run alone on its node, at full speed
+    guest_run: str | None = None      # macos: a second command, after `run`, in a fresh macOS VM with a desktop
     submodules: bool = True
     cpu: float | None = None
     mem_gb: float | None = None
 
     def compact(self) -> list:
         """The few fields the coordinator needs to place the job (reports are at most 4 KiB)."""
-        return [self.name, self.lane, self.timeout_s, int(self.quiet), self.cpu or 0, self.mem_gb or 0]
+        return [self.name, self.lane, self.timeout_s, self.mode, self.cpu or 0, self.mem_gb or 0]
+
+    @property
+    def mode(self) -> int:
+        """Which of its lane's stages the job runs on: 0 the plain one, 1 quiet, 2 with a macOS guest."""
+        return 2 if self.guest_run else int(self.quiet)
 
 
 @dataclass(frozen=True)
@@ -123,7 +130,7 @@ def _check_keys(table: dict, allowed: set[str], path: str, problems: list[str]):
 
 
 JOB_KEYS = {"name", "lane", "run", "timeout", "on", "schedule", "profiles", "env", "image", "xcode", "simulator",
-            "quiet", "submodules", "cpu", "mem_gb"}
+            "quiet", "submodules", "cpu", "mem_gb", "guest_run"}
 TOP_KEYS = {"version", "branches", "pull_requests", "profiles", "env", "job"}
 
 
@@ -200,6 +207,17 @@ def parse(text: str) -> Config:
             problems.append(f"{p}quiet: only for lanes \"linux\" and \"macos\"")
         if quiet is True and timeout > QUIET_MAX_TIMEOUT_S:
             problems.append(f"{p}timeout: a quiet job runs at most {QUIET_MAX_TIMEOUT_S // 60} minutes")
+        guest_run = j.get("guest_run")
+        if guest_run is not None:
+            if not isinstance(guest_run, str) or not guest_run.strip():
+                problems.append(f"{p}guest_run: a shell command")
+                guest_run = None
+            if lane != "macos":
+                problems.append(f"{p}guest_run: only for lane \"macos\"")
+            if quiet is True:
+                problems.append(f"{p}guest_run: not with quiet (a guest job always runs at full speed)")
+            if timeout > GUEST_MAX_TIMEOUT_S:
+                problems.append(f"{p}timeout: a job with guest_run runs at most {GUEST_MAX_TIMEOUT_S // 60} minutes")
         strs = {}
         for key in ("image", "xcode", "simulator"):
             val = j.get(key)
@@ -222,7 +240,7 @@ def parse(text: str) -> Config:
                         profiles=_str_list(j.get("profiles", []), f"{p}profiles", problems, NAME),
                         env=_env(j.get("env", {}), f"{p}env", problems), image=strs["image"], xcode=strs["xcode"],
                         simulator=strs["simulator"], quiet=quiet is True, submodules=submodules is not False,
-                        cpu=nums["cpu"], mem_gb=nums["mem_gb"]))
+                        cpu=nums["cpu"], mem_gb=nums["mem_gb"], guest_run=guest_run))
     if problems:
         raise ConfigError(problems)
     return Config(version=1, branches=branches, pull_requests=pull_requests, profiles=profiles, env=env,
