@@ -8,6 +8,7 @@ rate limit, so polling an unchanged repo is nearly free.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import time
 import urllib.error
@@ -20,6 +21,7 @@ from . import rsa
 API = "https://api.github.com"
 USER_AGENT = "oarbank-ci"
 TIMEOUT_S = 30
+CONNECT_TIMEOUTS_S = (4, 4, 8, 14)     # one try each; 30 s in all
 DEFAULT_OPENER = None     # tests swap in a fake API
 
 
@@ -31,6 +33,31 @@ class GitHubError(RuntimeError):
     @property
     def transient(self) -> bool:
         return self.status in (0, 429, 500, 502, 503, 504) or (self.status == 403 and self.retry_after is not None)
+
+
+class _Connection(http.client.HTTPSConnection):
+    """Tries to connect more than once. Some networks lose a few percent of new connections, and one poll opens a
+    dozen. Nothing of the request has been sent yet, so this is safe for every method."""
+
+    def connect(self):
+        for i, t in enumerate(CONNECT_TIMEOUTS_S):
+            self.timeout = t
+            try:
+                super().connect()                       # with a proxy: the tunnel and TLS too
+                self.sock.settimeout(TIMEOUT_S)
+                return
+            except (TimeoutError, ConnectionError):
+                sock, self.sock = self.sock, None       # not close(): that also forgets the request being sent
+                if sock:
+                    sock.close()
+                if i == len(CONNECT_TIMEOUTS_S) - 1:
+                    raise
+                time.sleep(0.2 * i)
+
+
+class _Https(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_Connection, req, context=self._context)
 
 
 @dataclass
@@ -75,7 +102,7 @@ class Http:
         if cached:
             headers["If-None-Match"] = cached[0]
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
-        opener = self.opener or DEFAULT_OPENER or urllib.request.build_opener()
+        opener = self.opener or DEFAULT_OPENER or urllib.request.build_opener(_Https())
         try:
             resp = opener.open(req, timeout=TIMEOUT_S)
             status, raw, hdrs = resp.status, resp.read(), {k.lower(): v for k, v in resp.headers.items()}
