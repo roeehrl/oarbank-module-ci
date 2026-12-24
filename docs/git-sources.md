@@ -93,9 +93,9 @@ differences:
 - **Superseding works the same way.** A newer commit on a branch cancels the jobs of the commit it replaced on that
   branch, if they have not finished.
 - **Results.** Each job's result in the console has its conclusion, time, node and the log's last 200 lines
-  (`log_tail`, at most 16 KB). For a job that did not pass, the last 6 KB is also kept on the commit (the `logs`
-  field of its `heads` record, ending with its exit code), so the console shows why. An exit code of 128+N means
-  signal N stopped it (137: SIGKILL, 143: SIGTERM). Nothing is posted anywhere else.
+  (`log_tail`, at most 16 KB). For a job that did not pass, the last 16 KB is also kept on the commit (less when
+  many of its jobs fail; the `logs` field of its `heads` record, ending with its exit code), so the console shows
+  why. An exit code of 128+N means signal N stopped it (137: SIGKILL, 143: SIGTERM). Nothing is posted anywhere else.
 - **A broken `.oarbank/ci.toml`** shows as a commit whose state is `done` with a "config error" summary that lists
   the problems.
 

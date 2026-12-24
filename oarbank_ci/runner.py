@@ -26,7 +26,7 @@ from pathlib import Path
 
 from . import VERSION, config, gitsource, github, janitor, logs, profiles, selftest
 from .executors import (SIMULATOR_SETUP, VM_RUN, XCODE_CHECK, ContainerExecutor, HostSessionExecutor, InfraError,
-                        LocalExecutor, job_script, tidy)
+                        LocalExecutor, NotGranted, job_script, tidy)
 
 EXIT_OK, EXIT_JOB, EXIT_HOST, EXIT_TRANSIENT = 0, 2, 3, 75
 TAIL_EVERY_S = 30
@@ -335,6 +335,12 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
         if job.guest_run and r.exit_code == 0:
             left = max(1.0, job.timeout_s - r.seconds)           # one timeout for both halves
             r = ex.run_guest(job_script(guest_setup, job.guest_run), env, log, left)
+    except NotGranted as e:
+        stop.set()
+        rep.finish("failure", "Not allowed here", f"`{job_name}`: {e.detail}", "", [])
+        result(out, {"conclusion": "failure", "seconds": time.time() - started, "node": node, "exit_code": None,
+                     **({"log_tail": f"Not allowed here: {e.detail}"[:logs.SUMMARY_MAX]} if source else {})})
+        return EXIT_OK
     except InfraError as e:
         stop.set()
         rep.requeue(e.detail[:200])

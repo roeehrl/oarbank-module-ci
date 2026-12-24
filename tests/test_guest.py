@@ -103,10 +103,29 @@ def test_guest_against_the_reference_broker(ref):
     assert ex.run_guest("sleep 30", {}, log, 1).exit_code is None
 
 
-def test_a_node_without_a_guest_requeues_the_job(ref):
+def test_a_stage_without_a_guest_is_not_a_node_problem(ref):
     ex, _, log = ref(guest_slot=False)
-    with pytest.raises(executors.InfraError, match="guest_not_granted"):
+    with pytest.raises(executors.NotGranted, match="guest_not_granted"):
         ex.run_guest("true", {}, log, 10)
+
+
+def test_a_job_that_may_not_use_a_guest_fails_once(remote, monkeypatch):  # noqa: F811
+    """0.4.0 requeued it without end when an older module version had planned the job for another stage."""
+    work, tmp = remote
+    sha = _guest_job(work, "true", "true")
+
+    def refuse(exc):
+        def run_guest(*a, **k):
+            raise exc("ci/x", "no guest here")
+        monkeypatch.setattr(executors.LocalExecutor, "run_guest", run_guest)
+    refuse(executors.NotGranted)
+    wd = _run(tmp, sha, "refused")
+    assert _conclusion(wd) == "failure" and "no guest here" in (wd / "result.json").read_text()
+    assert _leftovers(wd) == []
+    refuse(executors.InfraError)                                 # a node's problem still goes back to the queue
+    with pytest.raises(AssertionError):                          # _run expects exit 0
+        _run(tmp, sha, "requeued")
+    assert json.loads((tmp / "requeued" / "failure.json").read_text())["fault"] == "transient"
 
 
 def test_failed_logs_share_the_commit_document():

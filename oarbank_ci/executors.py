@@ -39,6 +39,11 @@ class InfraError(RuntimeError):
         self.code, self.detail = code, detail
 
 
+class NotGranted(InfraError):
+    """The job sits in a stage that may not do what it needs. No retry changes that, so the job fails, once, and says
+    why. (A requeue has no limit: Oarbank doesn't count a transient end as a failure.)"""
+
+
 @dataclass
 class StepResult:
     exit_code: int | None            # None: timed out
@@ -297,6 +302,10 @@ class HostSessionExecutor:
                 r = self.broker.host_session_run(["/bin/bash", "-c", wrapped], env=genv, timeout_s=timeout_s,
                                                  guest=GUEST_IMAGE, on_output=write)
             except self.broker.BrokerError as e:
+                if e.code == "guest_not_granted":
+                    raise NotGranted(f"ci/{e.code}", "this job was planned for a stage that may not start a macOS "
+                                     "virtual machine; the module version that plans the jobs may be older than the "
+                                     "one that runs them (oarbank module show ci)") from None
                 raise InfraError(f"ci/{e.code}", self.REFUSALS.get(e.code, e.detail)) from None
             g = r.guest or {}
             f.write(f"\n::: guest: macOS {g.get('macos', '?')}, Xcode {g.get('xcode', '?')}, build {g.get('build', '?')}\n")
