@@ -24,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import VERSION, config, gitsource, github, janitor, logs, profiles, selftest
+from . import VERSION, config, gitsource, github, janitor, logs, profiles, retries, selftest
 from .executors import (SIMULATOR_SETUP, VM_RUN, XCODE_CHECK, ContainerExecutor, HostSessionExecutor, InfraError,
                         LocalExecutor, NotGranted, job_script, tidy)
 
@@ -250,6 +250,18 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
     started = time.time()
     held = HeldClock().start()
 
+    def requeue_or_give_up(e: InfraError) -> int:
+        """Another try, unless this node has tried too often: Oarbank puts no limit on transient ends."""
+        why = retries.give_up(_data_dir(workdir), p, e.code)
+        if not why:
+            rep.requeue(e.detail[:200])
+            return fail(workdir, e.code, e.detail, "transient", True)
+        detail = f"{why}. The last problem ({e.code}):\n\n{e.detail}"
+        rep.finish("failure", "The node could not run it", f"`{job_name}`: {detail}", "", [])
+        result(out, {"conclusion": "failure", "seconds": time.time() - started, "node": node, "exit_code": None,
+                     **({"log_tail": detail[:logs.SUMMARY_MAX]} if source else {})})
+        return EXIT_OK
+
     def not_allowed(e: NotGranted) -> int:
         rep.finish("failure", "Not allowed here", f"`{job_name}`: {e.detail}", "", [])
         result(out, {"conclusion": "failure", "seconds": time.time() - started, "node": node, "exit_code": None,
@@ -273,7 +285,8 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
         ex = _executor(lane, workdir, image_ref, [], None, None)
         co = ex.checkout(checkout_env, log, 900)
         if co.exit_code != 0:
-            raise InfraError("ci/checkout_failed", logs.tail(redact(log.read_text(errors="replace")), 20))
+            # 75: the git server could not be reached. Anything else is not the network, and rarely goes away.
+            raise InfraError("ci/fetch_failed" if co.exit_code == 75 else "ci/checkout_failed", logs.tail(redact(log.read_text(errors="replace")), 20))
         cfg_path = workdir / "src" / config.PATH
         if cfg_path.exists():
             cfg = config.parse(cfg_path.read_text(encoding="utf-8"))
@@ -290,8 +303,7 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
     except NotGranted as e:
         return not_allowed(e)
     except InfraError as e:
-        rep.requeue(e.detail[:200])
-        return fail(workdir, e.code, e.detail, "transient", True)
+        return requeue_or_give_up(e)
     except (config.ConfigError, ValueError, StopIteration) as e:
         rep.finish("failure", "Configuration problem", f"`{job_name}`: {e}", "", [])
         result(out, {"conclusion": "failure", "seconds": time.time() - started, "node": node, "exit_code": None,
@@ -348,12 +360,12 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
         return not_allowed(e)
     except InfraError as e:
         stop.set()
-        rep.requeue(e.detail[:200])
-        return fail(workdir, e.code, e.detail, "transient", True)
+        return requeue_or_give_up(e)
     finally:
         stop.set()
         ex.cleanup()
 
+    retries.forget(_data_dir(workdir), p)
     text = redact(log.read_text(errors="replace"))
     seconds, held_s = time.time() - started, held.stop()
     if r.exit_code is None:

@@ -74,7 +74,9 @@ for i in 1 2 3; do
   [ "$i" = 3 ] && exit 75
   sleep $((i * 5))
 done
-rm -rf "$OARBANK_CI_SRC"
+# Empty the folder but keep it: in a container it is a mount point, which cannot be removed.
+mkdir -p "$OARBANK_CI_SRC"
+find "$OARBANK_CI_SRC" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 git clone -q --no-checkout "$m" "$OARBANK_CI_SRC"
 oc_unlock
 git -C "$OARBANK_CI_SRC" remote set-url origin "$url"

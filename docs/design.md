@@ -94,7 +94,9 @@ For each job, on whichever node Oarbank placed it:
 4. Concludes the check: `success`, `failure` with the tail and annotations parsed from compiler output, `timed_out` or
    `cancelled`. Logs are scrubbed of tokens first.
 5. If the node itself fails (no container runtime, the VM did not boot), it exits with Oarbank's "transient" code: the
-   check goes back to `queued` and Oarbank runs the job elsewhere.
+   check goes back to `queued` and Oarbank runs the job elsewhere. Oarbank doesn't limit such retries, so the node
+   does: after three failed checkouts, or 30 minutes and at least five tries of any other problem, the check fails and
+   says why. A node that is only busy, or whose owner turned open networking off, doesn't count.
 
 ### Git sources (no GitHub)
 
