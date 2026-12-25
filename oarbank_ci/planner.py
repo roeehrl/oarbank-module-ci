@@ -49,6 +49,8 @@ GUEST_STAGE = {"macos": "macos_guest"}
 DEFAULT_RESOURCES = {"linux": (4.0, 6.0), "macos": (4.0, 8.0), "vm": (4.0, 10.0)}
 HOST_SESSION_LANES = ("macos", "vm")
 KEEP_DAYS = 30
+# The manifest's container set: a node runs an image of it only for a job that lists it.
+IMAGE_SET = "ghcr.io/roeehrl/oarbank-ci/"
 MAX_HEADS_PER_TICK = 50
 TERMINAL = {"done", "failed", "quarantined", "cancelled"}
 GIT_PREFIX = "git_"               # a git source's jobs run on git_linux, git_macos, ... (no GitHub secret needed)
@@ -172,6 +174,17 @@ def resources_for(lane: str, cpu: float, mem: float, quiet: bool, settings: dict
     return {"cpu": cpu, "mem_gb": mem, "pools": {"containers": 1}}     # the stage's pool, kept when sizing
 
 
+def images_for(stage: str, settings: dict) -> list[str] | None:
+    """The images a container job may run: every one in the `images` setting, because which one the job uses is only
+    known when the runner reads the commit's ci.toml. References outside the module's own set are left out: Oarbank
+    refuses the whole plan for one, while a job that needs it fails alone and says why."""
+    if stage.removeprefix(GIT_PREFIX) not in ("linux", "linux_quiet", "resolve"):
+        return None
+    refs = [r for r in (settings.get("images") or {}).values() if isinstance(r, str) and r.startswith(IMAGE_SET)
+            and "@sha256:" in r]
+    return list(dict.fromkeys(refs))[:fx.IMAGES_MAX] or None
+
+
 def plan_head(hid: str, head: dict, settings: dict) -> list[mp.Effect]:
     """Effects for one new head: its campaign, its jobs and the bookkeeping."""
     cid = campaign_id(hid)
@@ -192,6 +205,7 @@ def plan_head(hid: str, head: dict, settings: dict) -> list[mp.Effect]:
             spec["source"] = source
         items.append(fx.job(job_key_for(head, name, stage), spec, stage=stage,
                             resources=resources_for(lane, cpu, mem, quiet, settings),
+                            images=images_for(stage, settings),
                             timeout_s=int(timeout_s) + (300 if quiet else 600),   # room for checkout and teardown
                             priority=PRIORITY[head["event"]], name=f"{head['repo']}@{head['sha'][:7]} {name}"[:120],
                             labels={"repo": head["repo"], "sha": head["sha"], "job": name, "lane": lane}))
@@ -253,7 +267,8 @@ def _plain(doc: dict | None) -> dict:
     return {k: v for k, v in (doc or {}).items() if k != "_key"}
 
 
-def resolve_job(source: str, nonce: str, payload: dict, stage: str, request: str = "") -> list[mp.Effect]:
+def resolve_job(source: str, nonce: str, payload: dict, stage: str, request: str = "",
+                images: list[str] | None = None) -> list[mp.Effect]:
     """One resolve campaign with its one job."""
     cid = "c_r_" + hashlib.sha256(f"{source}\0{nonce}".encode()).hexdigest()[:28]
     key = keys.job_key(MODULE_ID, COMPAT, {"resolve": source, "nonce": nonce}, stage)
@@ -261,6 +276,7 @@ def resolve_job(source: str, nonce: str, payload: dict, stage: str, request: str
                                labels={"kind": "resolve", "source": source, "request": request}),
             fx.jobs_enqueue(cid, [fx.job(key, payload, stage=stage,       # the stage's size and pool (cpu 1, 0.5 GB)
                                          timeout_s=900, priority=PRIORITY["manual"], name=f"{source} resolve"[:120],
+                                         images=images,
                                          labels={"source": source, "resolve": "1"})])]
 
 
@@ -305,11 +321,12 @@ def plan_resolves(host, settings: dict, now: float) -> list[mp.Effect]:
             rid = r.pop("_key")
             nonce = r["nonce"]
             effects += resolve_job(src.name, nonce, {**base, "manual": True, "want_ref": r.get("ref") or "",
-                                                     "jobs": r.get("jobs") or [], "nonce": nonce}, stage, rid)
+                                                     "jobs": r.get("jobs") or [], "nonce": nonce}, stage, rid,
+                                   images_for(stage, settings))
             effects.append(fx.store_write("requests", rid, {**r, "state": "resolving", "since": now}))
         elif src.poll_s and now - float(doc.get("last_poll") or 0) >= src.poll_s:
             nonce = f"poll-{int(now)}"
-            effects += resolve_job(src.name, nonce, {**base, "nonce": nonce}, stage)
+            effects += resolve_job(src.name, nonce, {**base, "nonce": nonce}, stage, images=images_for(stage, settings))
             doc["last_poll"] = now
         else:
             continue

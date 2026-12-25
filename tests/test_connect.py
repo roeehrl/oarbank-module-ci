@@ -24,6 +24,10 @@ def flaky(monkeypatch):
             data = b""
             while b"\r\n\r\n" not in data:
                 data += far.recv(65536)
+            head, _, body = data.partition(b"\r\n\r\n")          # all of it: closing early breaks the sender's pipe
+            size = next((int(h.split(b":")[1]) for h in head.split(b"\r\n") if h.lower().startswith(b"content-length:")), 0)
+            while len(body) < size:
+                body += far.recv(65536)
             state["requests"].append(data)
             far.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 12\r\n\r\n{\"ok\": true}")
             far.close()

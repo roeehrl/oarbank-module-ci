@@ -250,6 +250,12 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
     started = time.time()
     held = HeldClock().start()
 
+    def not_allowed(e: NotGranted) -> int:
+        rep.finish("failure", "Not allowed here", f"`{job_name}`: {e.detail}", "", [])
+        result(out, {"conclusion": "failure", "seconds": time.time() - started, "node": node, "exit_code": None,
+                     **({"log_tail": f"Not allowed here: {e.detail}"[:logs.SUMMARY_MAX]} if source else {})})
+        return EXIT_OK
+
     # The job's own definition comes from the commit itself, after checkout (the spec only names it).
     try:
         prof_custom = settings.get("profiles") or {}
@@ -281,6 +287,8 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
                 ex = _executor(lane, workdir, want, [], None, None)
         if lane == "linux" and prof["caches"]:
             ex.caches = prof["caches"]
+    except NotGranted as e:
+        return not_allowed(e)
     except InfraError as e:
         rep.requeue(e.detail[:200])
         return fail(workdir, e.code, e.detail, "transient", True)
@@ -337,10 +345,7 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
             r = ex.run_guest(job_script(guest_setup, job.guest_run), env, log, left)
     except NotGranted as e:
         stop.set()
-        rep.finish("failure", "Not allowed here", f"`{job_name}`: {e.detail}", "", [])
-        result(out, {"conclusion": "failure", "seconds": time.time() - started, "node": node, "exit_code": None,
-                     **({"log_tail": f"Not allowed here: {e.detail}"[:logs.SUMMARY_MAX]} if source else {})})
-        return EXIT_OK
+        return not_allowed(e)
     except InfraError as e:
         stop.set()
         rep.requeue(e.detail[:200])
@@ -440,6 +445,8 @@ def run_resolve(spec: dict, workdir: Path, out: Path) -> int:
             if r.exit_code != 0:
                 return done(error="cannot read the branches: " + logs.tail(redact(text), 8, 1500))
             cfgs = gitsource.parse_cfg(text)
+    except NotGranted as e:
+        return done(error=e.detail)
     except InfraError as e:
         return fail(workdir, e.code, e.detail, "transient", True)
     except ValueError as e:

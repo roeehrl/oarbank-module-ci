@@ -40,8 +40,9 @@ class InfraError(RuntimeError):
 
 
 class NotGranted(InfraError):
-    """The job sits in a stage that may not do what it needs. No retry changes that, so the job fails, once, and says
-    why. (A requeue has no limit: Oarbank doesn't count a transient end as a failure.)"""
+    """The job may not do what it needs: its stage has no guest, or its image is not approved or not listed. No retry
+    changes that, so the job fails, once, and says why. (A requeue has no limit: Oarbank doesn't count a transient end
+    as a failure.)"""
 
 
 @dataclass
@@ -191,6 +192,8 @@ class ContainerExecutor:
         except self.broker.BrokerError as e:
             if e.code in ("timeout", "timed_out"):
                 return StepResult(None, time.time() - start)
+            if e.code == "image_not_approved":
+                raise NotGranted("ci/image_not_approved", e.detail) from None
             raise InfraError(f"ci/broker_{e.code}", NETWORK_REFUSALS.get(e.code, e.detail)) from None
         if r.extra.get("timed_out"):
             return StepResult(None, time.time() - start)
@@ -374,11 +377,18 @@ exit 0
 
 SIMULATOR_SETUP = r'''
 if [ -n "${OARBANK_CI_SIMULATOR_TYPE:-}" ]; then
-  _rt="$(xcrun simctl list runtimes -j | /usr/bin/python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("isAvailable") and x.get("platform","")=="iOS"]; print(sorted(r,key=lambda x:[int(p) for p in x["version"].split(".")])[-1]["identifier"] if r else "")')"
-  [ -n "$_rt" ] || { echo "no iOS simulator runtime on this node"; exit 75; }
   _dt="$(xcrun simctl list devicetypes -j | /usr/bin/python3 -c 'import json,sys,os; w=os.environ["OARBANK_CI_SIMULATOR_TYPE"]; d=[x for x in json.load(sys.stdin)["devicetypes"] if x["name"]==w]; print(d[0]["identifier"] if d else "")')"
   [ -n "$_dt" ] || { echo "simulator type '$OARBANK_CI_SIMULATOR_TYPE' is not available on this node"; exit 2; }
-  export OARBANK_CI_SIMULATOR_ID="$(xcrun simctl create "oarci-${OARBANK_CI_JOB_ID}" "$_dt" "$_rt")"
+  # the newest iOS runtime that has this device type: some runtimes are for a single device
+  _rt="$(xcrun simctl list runtimes -j | /usr/bin/python3 -c 'import json,sys
+r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("isAvailable") and x.get("platform","")=="iOS"]
+if not r: sys.exit()
+r=[x for x in r if "supportedDeviceTypes" not in x or any(d.get("identifier")==sys.argv[1] for d in x["supportedDeviceTypes"])]
+print(max(r,key=lambda x:[int(p) for p in x["version"].split(".")])["identifier"] if r else "none")' "$_dt")"
+  [ -n "$_rt" ] || { echo "no iOS simulator runtime on this node"; exit 75; }
+  [ "$_rt" != none ] || { echo "no iOS simulator runtime here supports '$OARBANK_CI_SIMULATOR_TYPE'"; exit 2; }
+  OARBANK_CI_SIMULATOR_ID="$(xcrun simctl create "oarci-${OARBANK_CI_JOB_ID}" "$_dt" "$_rt")" || { echo "could not create the simulator '$OARBANK_CI_SIMULATOR_TYPE' ($_rt)"; exit 2; }
+  export OARBANK_CI_SIMULATOR_ID
   trap 'xcrun simctl shutdown "$OARBANK_CI_SIMULATOR_ID" >/dev/null 2>&1; xcrun simctl delete "$OARBANK_CI_SIMULATOR_ID" >/dev/null 2>&1' EXIT
   xcrun simctl boot "$OARBANK_CI_SIMULATOR_ID"
   xcrun simctl bootstatus "$OARBANK_CI_SIMULATOR_ID" -b >/dev/null
