@@ -49,17 +49,27 @@ def test_a_checkout_that_cannot_work_fails_the_job(tmp_path, monkeypatch, remote
     assert r["conclusion"] == "failure" and "tried 3 times" in r["log_tail"] and "/w/src" in r["log_tail"]
 
 
-def test_checkout_keeps_the_source_folder(tmp_path, remote):  # noqa: F811
-    """In a container the folder is a mount: it can be emptied, not removed."""
+@pytest.mark.parametrize("mount", [False, True])
+def test_checkout_replaces_the_source_folder(tmp_path, remote, mount):  # noqa: F811
+    """The job's account must own the folder, or git refuses it (0.4.3 kept the runner's). Where it cannot be removed
+    (a container's mount; here, a parent that is read-only) it is emptied (0.4.2 failed)."""
     work, tmp = remote
+    parent = tmp_path / "w"
+    src = parent / "src"
+    (src / "old").mkdir(parents=True)
+    (src / ".hidden").write_text("x")
+    before = os.open(src, os.O_RDONLY)                           # held open, so that its inode is not reused
     wd = tmp_path / "job"
-    (wd / "src" / "old").mkdir(parents=True)
-    (wd / "src" / ".hidden").write_text("x")
-    before = os.stat(wd / "src").st_ino
+    wd.mkdir()
     ex = executors.LocalExecutor(wd, tmp_path / "cache")
-    r = ex.checkout({"OARBANK_CI_GIT_URL": f"file://{work}", "OARBANK_CI_REPO": "lib",
-                     "OARBANK_CI_SHA": git("rev-parse", "HEAD", cwd=work)}, wd / "log")
+    parent.chmod(0o555 if mount else 0o755)
+    try:
+        r = ex.checkout({"OARBANK_CI_GIT_URL": f"file://{work}", "OARBANK_CI_REPO": "lib", "OARBANK_CI_SRC": str(src),
+                         "OARBANK_CI_SHA": git("rev-parse", "HEAD", cwd=work)}, wd / "log")
+        same = os.stat(src).st_ino == os.fstat(before).st_ino
+    finally:
+        parent.chmod(0o755)
+        os.close(before)
     assert r.exit_code == 0, (wd / "log").read_text()
-    assert os.stat(wd / "src").st_ino == before
-    assert not (wd / "src" / "old").exists() and not (wd / "src" / ".hidden").exists()
-    assert (wd / "src" / ".git").is_dir()
+    assert same == mount
+    assert not (src / "old").exists() and not (src / ".hidden").exists() and (src / ".git").is_dir()
