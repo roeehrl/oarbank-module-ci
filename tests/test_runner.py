@@ -65,11 +65,11 @@ def setup(tmp_path, monkeypatch):
     return gh, sha, tmp_path
 
 
-def run_job(tmp_path, gh, sha, job, check_id=None):
+def run_job(tmp_path, gh, sha, job, check_id=None, **payload):
     wd = tmp_path / f"w-{job}"
     wd.mkdir()
     spec = {"stage": "macos", "payload": {"repo": "o/app", "sha": sha, "job": job, "lane": "macos", "ref": "main",
-                                          "event": "push", "installation": 7, "check_run_id": check_id}}
+                                          "event": "push", "installation": 7, "check_run_id": check_id, **payload}}
     (wd / "spec.json").write_text(json.dumps(spec))
     code = runner.run(wd / "spec.json", wd, wd / "result.json")
     res = json.loads((wd / "result.json").read_text()) if (wd / "result.json").exists() else None
@@ -129,3 +129,28 @@ def test_a_quiet_job_shows_it_is_alive(monkeypatch, capfd):
     assert n >= 3
     time.sleep(0.2)
     assert capfd.readouterr().out == ""
+
+
+@pytest.mark.parametrize("private, name", [(True, "build-1"), (True, ""), (False, "build-1"), (None, "build-1")])
+def test_only_private_repositories_see_which_node_ran_the_job(setup, monkeypatch, private, name):
+    gh, sha, tmp = setup
+    monkeypatch.setattr(runner.socket, "gethostname", lambda: "Some-Mac.local")
+    settings = json.loads((tmp / "settings.json").read_text())
+    (tmp / "settings.json").write_text(json.dumps({**settings, "node_name": name}))
+    seen = []
+    real = github.update_check_run
+
+    def update(*a, **kw):
+        seen.append(json.dumps(kw.get("output") or {}))
+        return real(*a, **kw)
+    monkeypatch.setattr(github, "update_check_run", update)
+    code, res, _ = run_job(tmp, gh, sha, "ok", **({} if private is None else {"private": private}))
+    out = gh.runs_for("o/app", sha)[0]["output"]
+    want = name or "Some-Mac"
+    assert res["payload"]["node"] == want                       # Oarbank itself always knows
+    if private:
+        assert out["title"].startswith("Passed in ") and out["title"].endswith(f" on {want}")
+    else:
+        everything = " ".join(seen)
+        assert "build-1" not in everything and "Some-Mac" not in everything
+        assert " on " not in out["title"]

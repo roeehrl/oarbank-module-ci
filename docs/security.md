@@ -49,6 +49,8 @@ fleet run the trusted pushes.
   `github.com`, through the Oarbank agent's allowlist proxy. Build containers get open network (they fetch
   dependencies): a separate full-trust grant you approve when you enable the module, and can switch off per node or
   for the whole fleet at any time (`oarbank open-network …`), which stops running containers.
+- **Machine names.** Checks on private repositories say which node ran the job. Checks on public repositories don't,
+  because anyone can read them. A job's own output is shown as it is, so it can still print the host name.
 - **Caches** persist per node and per cache name (cargo registry, npm, gradle, uv). A job can write to them, so a
   malicious job could poison a cache other jobs then read. Caches hold downloaded packages, which the package
   managers verify against your lockfiles; still, this is why untrusted pull requests wait for approval, and why public

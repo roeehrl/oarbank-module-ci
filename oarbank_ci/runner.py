@@ -206,6 +206,11 @@ def _clean_up(workdir: Path):
     tidy(workdir)
 
 
+def _node_name(settings: dict) -> str:
+    """The name to show for this node. A job isn't told the node's name in Oarbank, so a setting can give it."""
+    return str(settings.get("node_name") or "").strip() or socket.gethostname().split(".")[0]
+
+
 def run_job(spec: dict, workdir: Path, out: Path) -> int:
     p = spec.get("payload") or {}
     repo, sha, job_name, lane = p.get("repo"), p.get("sha"), p.get("job"), p.get("lane")
@@ -213,7 +218,10 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
         return fail(workdir, "ci/bad_spec", "the spec lacks repo, sha, job or lane", "job", False)
     secrets = _json_env("OARBANK_SECRETS_FILE")
     settings = _json_env("OARBANK_SETTINGS_FILE")
-    node = socket.gethostname().split(".")[0]
+    node = _node_name(settings)
+    # GitHub shows a public repository's checks to anyone, so they never name the machine
+    shown = node if p.get("private") is True else ""
+    on_title, on_text = (f" on {shown}", f"On `{shown}`") if shown else ("", "On a node")
     source = p.get("source")
     if source:
         # A git source: no GitHub at all. Credentials from the secret git_credentials; results stay in Oarbank.
@@ -243,7 +251,7 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
                         "OARBANK_CI_SUBMODULES": "1",
                         "OARBANK_CI_GIT_BASE": settings.get("github_git") or "https://github.com"}
         read_http = github.Http(read_token, http.api)
-    rep.start("Running", f"On `{node}` ({lane} lane). Checking out {sha[:7]}…")
+    rep.start(f"Running{on_title}", f"{on_text} ({lane} lane). Checking out {sha[:7]}…")
 
     (workdir / "logs").mkdir(exist_ok=True)
     (workdir / "src").mkdir(exist_ok=True)
@@ -348,7 +356,7 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
             text = log.read_text(errors="replace") if log.exists() else ""
             t = logs.tail(text)
             if t != last:
-                rep.progress("Running", f"On `{node}` for {int(time.time() - started)} s", "```\n" + t + "\n```")
+                rep.progress(f"Running{on_title}", f"{on_text} for {int(time.time() - started)} s", "```\n" + t + "\n```")
                 last = t
 
     threading.Thread(target=tail_loop, daemon=True).start()
@@ -371,17 +379,17 @@ def run_job(spec: dict, workdir: Path, out: Path) -> int:
     text = redact(log.read_text(errors="replace"))
     seconds, held_s = time.time() - started, held.stop()
     if r.exit_code is None:
-        conclusion, title = "timed_out", f"Timed out after {_dur(job.timeout_s)}"
+        conclusion, title = "timed_out", f"Timed out after {_dur(job.timeout_s)}{on_title}"
     elif r.exit_code == 0:
-        conclusion, title = "success", f"Passed in {_dur(seconds)}"
+        conclusion, title = "success", f"Passed in {_dur(seconds)}{on_title}"
     else:
-        conclusion, title = "failure", f"Failed (exit {r.exit_code}) after {_dur(seconds)}"
+        conclusion, title = "failure", f"Failed (exit {r.exit_code}) after {_dur(seconds)}{on_title}"
     if held_s >= 1:
         # the time counts against the job's timeout, so say how much of it the host held the job
         title += f" (paused {_dur(held_s)} by host protection, {held.holds}x)"
     roots = [str(workdir / "src"), "/w/src", "/Users/admin/src"]
     ann = logs.annotations(text, roots)
-    summary = (f"**{title}** on `{node}` ({lane} lane, {platform.machine()}).\n\n"
+    summary = (f"**{title}** ({lane} lane, {platform.machine()}).\n\n"
                f"Last lines of the log:\n\n```\n{logs.tail(text, 60, 20000)}\n```")
     rep.finish(conclusion, title, summary, "```\n" + logs.tail(text, 400) + "\n```", ann)
     atomic_write(workdir / "log-index.json", {"lines": text.count("\n"), "bytes": len(text)})
@@ -412,7 +420,7 @@ def run_resolve(spec: dict, workdir: Path, out: Path) -> int:
     name = str(p.get("source") or "")
     settings = _json_env("OARBANK_SETTINGS_FILE")
     secrets = _json_env("OARBANK_SECRETS_FILE")
-    node = socket.gethostname().split(".")[0]
+    node = _node_name(settings)
     started = time.time()
 
     def done(**extra) -> int:

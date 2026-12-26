@@ -167,6 +167,7 @@ Set with `oarbank settings set <key> <value> --module ci`, or on the module's **
 | `poll_s` | `30` | Seconds between polls. Unchanged answers cost nothing against GitHub's rate limit. |
 | `public_trust` | `collaborators` | Public pull requests: `collaborators` runs same-repository PRs by owners, members and collaborators, and waits for `/ci approve` on the rest; `approval` waits on every one. See [security.md](security.md). |
 | `public_lanes` | `["linux", "vm"]` | Lanes public repositories may use. |
+| `node_name` | `""` | The name a private repository's checks show for a node ("Passed in 2m 27s on build-1"). Set it per node: `oarbank settings set node_name build-1 --node build-1 --module ci`. Empty: the machine's host name. Public repositories' checks never name the node. |
 | `console_url` | `""` | Where a check's **Details** link points. |
 | `images` | `{}` | Image name → digest-pinned reference for the `linux` lane. |
 | `profiles` | `{}` | Your profiles (above). |

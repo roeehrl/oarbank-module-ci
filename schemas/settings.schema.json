@@ -162,6 +162,17 @@
         "advanced": true
       }
     },
+    "node_name": {
+      "type": "string",
+      "maxLength": 60,
+      "pattern": "^[A-Za-z0-9._ -]*$",
+      "default": "",
+      "title": "Node name in checks",
+      "description": "The name a private repository's checks show for this node. Set it on each node, not fleet-wide. Empty: the machine's own host name. Public repositories' checks never name the node.",
+      "x-oarbank": {
+        "scope": "node"
+      }
+    },
     "console_url": {
       "type": "string",
       "maxLength": 300,
