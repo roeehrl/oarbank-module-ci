@@ -3,6 +3,7 @@ the check run's progress and conclusion on the fake API, and result.json."""
 import json
 import os
 import subprocess
+import time
 
 import pytest
 
@@ -117,3 +118,14 @@ def test_selftest_and_doctor(tmp_path, capsys):
     runner.doctor()
     doc = json.loads(capsys.readouterr().out)
     assert {c["name"] for c in doc["checks"]} >= {"python", "selftest"}
+
+
+def test_a_quiet_job_shows_it_is_alive(monkeypatch, capfd):
+    """Oarbank requeues an attempt that is idle and silent for a minute, before the job's own timeout can end it."""
+    monkeypatch.setattr(runner, "ALIVE_EVERY_S", 0.05)
+    with runner.alive():
+        time.sleep(0.4)
+    n = capfd.readouterr().out.count(".")
+    assert n >= 3
+    time.sleep(0.2)
+    assert capfd.readouterr().out == ""

@@ -31,10 +31,18 @@ APPROVAL_CHECK = "approval"
 CONFIG_CHECK = "config"
 COMMANDS = ("/ci rerun", "/ci approve")
 LOST_GRACE_S = 1800
+QUEUED_MAX_S = 86400            # a check may wait this long for a free node
 
 
 def now_iso(t: float | None = None) -> str:
     return dt.datetime.fromtimestamp(t or time.time(), dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def iso_time(text) -> float | None:
+    try:
+        return dt.datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 @dataclass
@@ -252,8 +260,9 @@ class Watcher:
                 raise
 
     def reconcile(self, http, full: str):
-        """A check still open long after its job's time limit means the job was lost (its node vanished, or the job
-        was cancelled before it started). Close it, so a PR never shows a check that will never finish."""
+        """A check still in progress long after its job's time limit means the job was lost (its node vanished). Close
+        it, so a PR never shows a check that will never finish. The limit counts from the job's start: a queued check
+        only waits its turn behind other jobs, so it gets a day."""
         now = self.clock()
         for (r, _w), t in self.tracked.items():
             if r != full:
@@ -266,6 +275,12 @@ class Watcher:
                 except github.GitHubError:
                     continue
                 if run.get("status") != "completed":
+                    if run.get("status") == "in_progress":
+                        since, limit = iso_time(run.get("started_at")) or t.created, t.timeouts.get(name, 3600) + LOST_GRACE_S
+                    else:
+                        since, limit = t.created, QUEUED_MAX_S
+                    if now - since < limit:
+                        continue
                     github.update_check_run(http, full, cid, status="completed", conclusion="cancelled",
                                             output={"title": "Lost", "summary": "No node finished this job in time. "
                                                     "Comment `/ci rerun` to run it again."})

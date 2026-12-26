@@ -166,13 +166,14 @@ commit, and public repositories use containers and VMs only.
 | The coordinator is down | Nothing is scheduled; the watcher keeps polling. When it returns, heads are reported again and deduplicated. |
 | The watcher's node goes | Oarbank starts the watcher on another node; it rebuilds its view from GitHub. |
 | GitHub errors or rate limits | Exponential backoff up to 10 minutes, honouring `Retry-After`. |
-| A check left `queued` or `in_progress` with no live job | Concluded `cancelled` ("Lost") after its timeout plus 30 minutes; `/ci rerun` runs it again. |
+| A check left `in_progress` with no live job | Concluded `cancelled` ("Lost") 30 minutes after the job's timeout, counted from its start; `/ci rerun` runs it again. |
+| A check still `queued` | It waits its turn. After a day it is concluded `cancelled` ("Lost"). |
 | Disk filling | Every job cleans up after itself, and caches and mirrors have a budget (see [Cleanup](#cleanup)). The node's doctor reports unhealthy below 30 GB free, so it takes no CI until cleaned. |
 | Simulator or VM leftovers | Per-job names (`oarci-<id>`). Each job deletes its own at the end and sweeps stopped leftovers at the start. |
 | A macOS guest doesn't start, or its image is gone | The job is requeued and runs again, here or on another node. |
 | The App is installed on no repository | The watcher's health says "the App sees no repositories". |
 | Wrong Xcode on a node | The job fails at once with the version the node has and the one the job asked for. |
-| A job hangs | Its timeout stops it and concludes the check `timed_out`. |
+| A job hangs | Its timeout stops it and concludes the check `timed_out`. Oarbank ends an attempt that is idle and prints nothing for a minute, and runs it again, so the runner prints a dot every 15 s while a job runs. |
 | A newer commit | The old commit's queued jobs are cancelled and its checks concluded `cancelled` ("superseded by …"). |
 
 ## Cleanup

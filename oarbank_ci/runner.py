@@ -15,6 +15,7 @@ Only a node problem (no container runtime, checkout impossible, the broker refus
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -30,6 +31,7 @@ from .executors import (SIMULATOR_SETUP, VM_RUN, XCODE_CHECK, ContainerExecutor,
 
 EXIT_OK, EXIT_JOB, EXIT_HOST, EXIT_TRANSIENT = 0, 2, 3, 75
 TAIL_EVERY_S = 30
+ALIVE_EVERY_S = 15
 LOG_TAIL_MAX = 16000
 
 
@@ -510,6 +512,25 @@ def _dur(s: float) -> str:
     return f"{s // 60}m {s % 60}s" if s >= 60 else f"{s}s"
 
 
+@contextlib.contextmanager
+def alive():
+    """Oarbank ends an attempt that uses no CPU and prints nothing for a minute, and runs it again without limit. A job
+    may wait quietly (a slow download, a hung test), and its own timeout is what must end it: so print a dot."""
+    stop = threading.Event()
+
+    def beat():
+        while not stop.wait(ALIVE_EVERY_S):
+            print(".", end="", flush=True)
+
+    t = threading.Thread(target=beat, daemon=True)
+    t.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        t.join(5)
+
+
 def run(spec_path: Path, workdir: Path, out: Path) -> int:
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     if spec.get("stage") == "selftest" or (spec.get("payload") or {}).get("selftest"):
@@ -523,7 +544,7 @@ def run(spec_path: Path, workdir: Path, out: Path) -> int:
                   + (f"; could not remove {', '.join(done['failed'][:10])}" if done["failed"] else ""), file=sys.stderr)
     except Exception as e:                                   # noqa: BLE001 (housekeeping never fails a job)
         print(f"oarbank-ci: the data sweep failed: {e}", file=sys.stderr)
-    with janitor.in_use(data):
+    with janitor.in_use(data), alive():
         try:
             if (spec.get("payload") or {}).get("resolve"):
                 return run_resolve(spec, workdir, out)

@@ -283,3 +283,24 @@ def test_watcher_says_when_the_app_sees_no_repository(world):
     w.poll_once()
     w.poll_once()
     assert w.repos_seen == 0 and len([m for m in logged if "sees no repositories" in m]) == 1
+
+
+def test_a_check_is_lost_only_long_after_its_job_started(world):
+    gh, host, w, deliver = world
+    gh.add_repo("o/app")
+    gh.commit("o/app", SHA1, {".oarbank/ci.toml": CFG}, branch="main")
+    w.poll_once()
+    t0 = time.time()
+    runs = {r["name"]: r for r in gh.runs_for("o/app", SHA1)}
+    # both jobs waited two hours behind others (their timeout is one hour); one has just started
+    runs["test"].update(status="in_progress", started_at=watcher.now_iso(t0 + 7200))
+    w.clock = lambda: t0 + 7300
+    w.poll_once()
+    assert (runs["test"]["status"], runs["apple"]["status"]) == ("in_progress", "queued")
+    w.clock = lambda: t0 + 7200 + 3600 + watcher.LOST_GRACE_S + 60
+    w.poll_once()
+    assert runs["test"]["conclusion"] == "cancelled" and runs["test"]["output"]["title"] == "Lost"
+    assert runs["apple"]["status"] == "queued"
+    w.clock = lambda: t0 + watcher.QUEUED_MAX_S + 60
+    w.poll_once()
+    assert runs["apple"]["conclusion"] == "cancelled"
